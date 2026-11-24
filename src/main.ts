@@ -48,10 +48,12 @@ import * as pagesTools from './tools/pages.js';
 import * as screenshotTools from './tools/screenshot.js';
 import * as scriptTools from './tools/script.js';
 import * as siteDataTools from './tools/siteData.js';
+import * as snapshotTools from './tools/snapshot.js';
 import {
   TOOL_OUTPUT_SCHEMA,
   type ToolDefinition,
 } from './tools/ToolDefinition.js';
+import * as waitTools from './tools/wait.js';
 import * as websocketTools from './tools/websocket.js';
 
 // Read the version from package.json at runtime so it never drifts from the
@@ -66,11 +68,11 @@ const VERSION = (
   ) as {version: string}
 ).version;
 
-const SERVER_INSTRUCTIONS = `Use purpose-built tools for network, source, debugger, and browser-state evidence. Use evaluate_script directly for requested DOM/page state, web storage, page-defined globals, paused-frame expressions, or browser-side local-file processing when no narrower tool applies. Reuse returned IDs only within each tool's documented lifetime; prefer a script URL because scriptId expires on reload, navigation, or debugger frame/target change.
+const SERVER_INSTRUCTIONS = `Use purpose-built tools for network, source, debugger, and browser-state evidence. Use take_snapshot to inspect page structure and obtain [ref=eN] identifiers before click_element, fill_element, or select_option; use wait_for for async UI/URL/load transitions and handle_dialog for native alert/confirm/prompt popups. Use evaluate_script directly for requested DOM/page state, web storage, page-defined globals, paused-frame expressions, or browser-side local-file processing when no narrower tool applies. Reuse returned IDs only within each tool's documented lifetime; prefer a script URL because scriptId expires on reload, navigation, or debugger frame/target change.
 
 For captured HTTP/API traffic, redirects, HTTP authentication flows, or cookie provenance, start with list_network_requests. To find where an exact cookie was created, refreshed, rotated, overwritten, or deleted—including HttpOnly, Secure, and SameSite cookies—call list_network_requests with cookieName. Then inspect the returned reqid or export outputPart="responseHeaders" for complete Set-Cookie values and attributes. Use get_request_initiator on a captured reqid to locate client-side JavaScript that initiated that request, if any. Initiator CDP data is not retroactive: if an older reqid has no initiator, reproduce the action after network capability is active and inspect the new reqid, or set break_on_xhr before reproduction. If runtime arguments or local variables are still needed, set break_on_xhr with a narrow URL substring, reproduce the request, inspect get_paused_info, optionally evaluate in the paused frame, and explicitly resume execution.
 
-For code discovery, use search_in_sources when you know text and list_scripts when you do not; read a bounded region with get_script_source or save a complete/minified source with save_script_source. Use get_websocket_messages for WebSocket frames rather than the HTTP upgrade request. WebSocket frame capture is not retroactive: call get_websocket_messages once before reloading or reproducing an already-finished socket flow because earlier frames cannot be recovered. Select the correct page before page-scoped work. Select a frame for iframe-specific source, debugger, evaluate, or click work; network and cookie evidence is page-scoped and does not require frame selection. Prefer click_element for one known interaction. For code evaluation, clicks, deletion of state/evidence, or breakpoint removal, set confirm=true only when the user explicitly authorizes that specific effect; otherwise request confirmation.`;
+For code discovery, use search_in_sources when you know text and list_scripts when you do not; read a bounded region with get_script_source or save a complete/minified source with save_script_source. Use get_websocket_messages for WebSocket frames rather than the HTTP upgrade request. WebSocket frame capture is not retroactive: call get_websocket_messages once before reloading or reproducing an already-finished socket flow because earlier frames cannot be recovered. Select the correct page before page-scoped work. Select a frame for iframe-specific source, debugger, evaluate, or element interaction work; network and cookie evidence is page-scoped and does not require frame selection. Prefer click_element, fill_element, and select_option for known interactions. For code evaluation, element edits/clicks, deletion of state/evidence, or breakpoint removal, set confirm=true only when the user explicitly authorizes that specific effect; otherwise request confirmation.`;
 
 export const args = parseArguments(VERSION);
 configureAllowedRoots(args.allowedRoots);
@@ -141,6 +143,7 @@ Some tools can read from and write to the local filesystem. ${
 
 const toolMutex = new Mutex();
 const DEFAULT_TOOL_TIMEOUT_MS = 35_000;
+const MAX_TOOL_TIMEOUT_MS = 300_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const PAGE_RECOVERY_TOOLS = new Set([
   'new_page',
@@ -206,7 +209,21 @@ function registerTool(tool: ToolDefinition): void {
         const context = await getContext();
         logger(`${tool.name} context: resolved`);
 
-        const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+        const baseTimeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+        const requestedTimeoutMs =
+          typeof params === 'object' &&
+          params !== null &&
+          'timeout' in params &&
+          typeof params.timeout === 'number' &&
+          params.timeout > 0
+            ? params.timeout
+            : undefined;
+        const timeoutMs = requestedTimeoutMs
+          ? Math.min(
+              Math.max(baseTimeoutMs, requestedTimeoutMs + 5_000),
+              MAX_TOOL_TIMEOUT_MS,
+            )
+          : baseTimeoutMs;
         return await runAbortableOperation(
           async signal => {
             signal.throwIfAborted();
@@ -262,6 +279,8 @@ const tools = [
   ...Object.values(screenshotTools),
   ...Object.values(scriptTools),
   ...Object.values(siteDataTools),
+  ...Object.values(snapshotTools),
+  ...Object.values(waitTools),
 
   ...Object.values(websocketTools),
 ].filter(tool => {

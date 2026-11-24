@@ -162,18 +162,23 @@ Other navigation-level safeguards (both modes):
 
 When to enable `--cloak`: only for sites that block you on fingerprint despite all of the above. See [docs/cloak.en.md](docs/cloak.en.md) for the full guide and tradeoffs.
 
-## Tools (24)
+## Tools (29)
 
 ### Page & Navigation
 
-| Tool              | Description                                                   |
-| ----------------- | ------------------------------------------------------------- |
-| `select_page`     | List open pages, or select one by index as debugging context  |
-| `new_page`        | Create a new page and navigate to URL                         |
-| `navigate_page`   | Navigate, go back, forward, or reload                         |
-| `select_frame`    | List all frames (iframes), or select one as execution context |
-| `click_element`   | Strictly resolve and click one visible element                |
-| `take_screenshot` | Take a page screenshot                                        |
+| Tool              | Description                                                             |
+| ----------------- | ----------------------------------------------------------------------- |
+| `select_page`     | List open pages, or select one by index as debugging context            |
+| `new_page`        | Create a new page and navigate to URL                                   |
+| `navigate_page`   | Navigate, go back, forward, or reload                                   |
+| `select_frame`    | List all frames (iframes), or select one as execution context           |
+| `click_element`   | Strictly resolve and click one visible element (CSS selector or ref)    |
+| `fill_element`    | Strictly resolve and fill one visible input/textarea/contenteditable    |
+| `select_option`   | Strictly resolve and select option(s) on one visible `<select>` element |
+| `handle_dialog`   | Inspect, accept, or dismiss an open native alert/confirm/prompt dialog  |
+| `wait_for`        | Wait for a selector state, visible text, URL match, or page load state  |
+| `take_snapshot`   | Capture a read-only ARIA snapshot with `[ref=...]` handles              |
+| `take_screenshot` | Take a page screenshot                                                  |
 
 ### Script Analysis
 

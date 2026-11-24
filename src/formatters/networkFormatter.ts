@@ -7,6 +7,7 @@
 import {isUtf8} from 'node:buffer';
 
 import {
+  cachedHttpResponseSymbol,
   networkRequestObservedAtSymbol,
   responseBodyCacheSymbol,
 } from '../PageCollector.js';
@@ -16,7 +17,7 @@ import type {HTTPRequest, HTTPResponse} from '../third_party/index.js';
 const BODY_CONTEXT_SIZE_LIMIT = 4096;
 const BODY_FETCH_TIMEOUT_MS = 5000;
 const RESPONSE_LOOKUP_TIMEOUT_MS = 1000;
-const FORM_FIELD_PREVIEW_LIMIT = 20;
+const FORM_FIELD_PREVIEW_LIMIT = 100;
 const HEADER_CONTEXT_SIZE_LIMIT = 4096;
 const LIST_SET_COOKIE_NAME_LIMIT = 5;
 const LIST_URL_CONTEXT_LIMIT = 240;
@@ -167,6 +168,13 @@ export async function getResponseIfCompleted(
 ): Promise<HTTPResponse | null> {
   if (isRequestPending(request)) {
     return null;
+  }
+
+  const cached = (
+    request as HTTPRequest & {[cachedHttpResponseSymbol]?: HTTPResponse}
+  )[cachedHttpResponseSymbol];
+  if (cached) {
+    return cached;
   }
 
   return withTimeout(
@@ -668,6 +676,17 @@ function getFormattedTextBody(
     return getMultipartBodySummary(text, contentType, exactPart);
   }
 
+  if (isJsonContentType(normalizedContentType) || looksLikeJson(text)) {
+    const compacted = compactJsonForPreview(text);
+    if (compacted) {
+      return formatPreviewWithNote(
+        `JSON body compacted for inline preview; export ${exactPart} for exact bytes.`,
+        compacted,
+        sizeLimit,
+      );
+    }
+  }
+
   if (isHtmlContentType(normalizedContentType)) {
     const compacted = compactMarkupForPreview(text);
     return formatPreviewWithNote(
@@ -684,17 +703,6 @@ function getFormattedTextBody(
       compacted,
       sizeLimit,
     );
-  }
-
-  if (isJsonContentType(normalizedContentType) || looksLikeJson(text)) {
-    const compacted = compactJsonForPreview(text);
-    if (compacted) {
-      return formatPreviewWithNote(
-        `JSON body compacted for inline preview; export ${exactPart} for exact bytes.`,
-        compacted,
-        sizeLimit,
-      );
-    }
   }
 
   if (isFormUrlEncodedContentType(normalizedContentType)) {

@@ -10,14 +10,19 @@ import {test} from 'node:test';
 import {
   exportNetworkRequestPart,
   getFormattedHeaderEntries,
+  getFormattedRequestBody,
   getFormattedResponseBody,
   getFormattedSetCookieEntries,
+  getResponseIfCompleted,
   getSetCookieFlowValues,
   getShortDescriptionForRequestAsync,
   getStatusFromRequestAsync,
   headersContainSensitiveValues,
 } from '../../src/formatters/networkFormatter.js';
-import {responseBodyCacheSymbol} from '../../src/PageCollector.js';
+import {
+  cachedHttpResponseSymbol,
+  responseBodyCacheSymbol,
+} from '../../src/PageCollector.js';
 import type {CachedResponseBody} from '../../src/PageCollector.js';
 import type {
   HTTPRequest,
@@ -190,6 +195,45 @@ test('falls back to a live body fetch when nothing was cached', async () => {
   const out = await getFormattedResponseBody(response);
   assert.ok(out);
   assert.match(out, /hello world/);
+});
+
+test('formats JSON bodies even when server sends text/html content-type', async () => {
+  const response = createFinishedResponse({
+    bodyBuffer: Buffer.from('{\n  "msg": "保存成功！",\n  "status": true\n}'),
+    contentType: 'text/html;charset=UTF-8',
+  });
+
+  const out = await getFormattedResponseBody(response);
+  assert.ok(out);
+  assert.match(out, /^<JSON body compacted/);
+  assert.match(out, /"status":true/);
+});
+
+test('getResponseIfCompleted returns cached HTTPResponse without extra lookup', async () => {
+  const cachedResp = {status: () => 200} as unknown as HTTPResponse;
+  const req = {
+    failure: () => null,
+    timing: () => ({responseEnd: 10}),
+    response: async () => {
+      throw new Error('should not call req.response() when cached');
+    },
+    [cachedHttpResponseSymbol]: cachedResp,
+  } as unknown as HTTPRequest;
+
+  assert.equal(await getResponseIfCompleted(req), cachedResp);
+});
+
+test('form preview renders more than 20 fields inline when within size budget', async () => {
+  const body = Array.from({length: 30}, (_, i) => `k${i}=v${i}`).join('&');
+  const req = {
+    postData: () => body,
+    headers: () => ({'content-type': 'application/x-www-form-urlencoded'}),
+  } as unknown as HTTPRequest;
+
+  const out = await getFormattedRequestBody(req);
+  assert.ok(out);
+  assert.match(out, /k29=v29/);
+  assert.doesNotMatch(out, /more fields/);
 });
 
 function createFinishedResponse(opts: {

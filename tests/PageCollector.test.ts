@@ -9,6 +9,7 @@ import {test} from 'node:test';
 
 import type {CdpSessionProvider} from '../src/CdpSessionProvider.js';
 import {
+  cachedHttpResponseSymbol,
   MAX_IN_FLIGHT_BODY_CAPTURES,
   NetworkCollector,
   responseBodyCacheSymbol,
@@ -670,4 +671,144 @@ test('concurrent new-page setup shares the pending network CDP initialization', 
   secondEnabled.resolve();
   await Promise.all([fromEvent, fromExplicitPath]);
   assert.equal(settled, true);
+});
+
+test('captures xhr/fetch body eagerly on response before requestfinished', async () => {
+  const collector = createCollector();
+  const {page} = createFakePage();
+  await collector.addPage(page);
+  const emit = (event: string, arg: unknown) =>
+    (page as unknown as {emit(e: string, a: unknown): void}).emit(event, arg);
+
+  const frame = {page: () => page};
+  let bodyCalls = 0;
+  const req = {
+    url: () => 'https://x/submit',
+    method: () => 'POST',
+    resourceType: () => 'xhr',
+    isNavigationRequest: () => false,
+    frame: () => frame,
+    response: async () => {
+      throw new Error(
+        'response() should not be needed when response event cached it',
+      );
+    },
+  } as unknown as HTTPRequest;
+
+  const resp = {
+    request: () => req,
+    headers: () => ({'content-type': 'application/json'}),
+    body: async () => {
+      bodyCalls++;
+      return Buffer.from('{"ok":true}');
+    },
+  };
+
+  emit('request', req);
+  emit('response', resp);
+
+  const cached = await (
+    req as unknown as {[responseBodyCacheSymbol]: Promise<unknown>}
+  )[responseBodyCacheSymbol];
+  assert.deepEqual(cached, {ok: true, buffer: Buffer.from('{"ok":true}')});
+  assert.equal(
+    (req as unknown as {[cachedHttpResponseSymbol]?: unknown})[
+      cachedHttpResponseSymbol
+    ],
+    resp,
+  );
+  assert.equal(bodyCalls, 1);
+
+  emit('requestfinished', req);
+  assert.equal(bodyCalls, 1, 'requestfinished must reuse existing capture');
+});
+
+test('does not eagerly capture text/event-stream responses before requestfinished', async () => {
+  const collector = createCollector();
+  const {page} = createFakePage();
+  await collector.addPage(page);
+  const emit = (event: string, arg: unknown) =>
+    (page as unknown as {emit(e: string, a: unknown): void}).emit(event, arg);
+
+  const frame = {page: () => page};
+  let bodyCalls = 0;
+  const req = {
+    url: () => 'https://x/events',
+    method: () => 'GET',
+    resourceType: () => 'fetch',
+    isNavigationRequest: () => false,
+    frame: () => frame,
+  } as unknown as HTTPRequest;
+
+  const resp = {
+    request: () => req,
+    headers: () => ({'content-type': 'text/event-stream'}),
+    body: async () => {
+      bodyCalls++;
+      return Buffer.from('data: hi\n\n');
+    },
+  };
+
+  emit('request', req);
+  emit('response', resp);
+  await flushMicrotasks();
+
+  assert.equal(bodyCalls, 0);
+  assert.equal(
+    (req as unknown as {[responseBodyCacheSymbol]?: Promise<unknown>})[
+      responseBodyCacheSymbol
+    ],
+    undefined,
+  );
+});
+
+test('falls back to CDP Network.getResponseBody on loadingFinished when Playwright body fails', async () => {
+  const {page} = createFakePage();
+  const {session: cdp} = createFakeCdpSession(async method => {
+    if (method === 'Network.getResponseBody') {
+      return {body: '{"status":true}', base64Encoded: false};
+    }
+    return undefined;
+  });
+  const collector = new NetworkCollector(
+    {pages: () => [page]} as unknown as BrowserContext,
+    {getSession: async () => cdp} as unknown as CdpSessionProvider,
+  );
+  await collector.addPage(page);
+  await collector.initCdp();
+  await flushMicrotasks();
+
+  const emit = (event: string, arg: unknown) =>
+    (page as unknown as {emit(e: string, a: unknown): void}).emit(event, arg);
+
+  const frame = {page: () => page};
+  const req = {
+    url: () => 'https://x/redirect-submit',
+    method: () => 'POST',
+    resourceType: () => 'xhr',
+    isNavigationRequest: () => false,
+    frame: () => frame,
+    response: async () => ({
+      headers: () => ({'content-type': 'text/html;charset=UTF-8'}),
+      body: async () => {
+        throw new Error('No resource with given identifier found');
+      },
+    }),
+  } as unknown as HTTPRequest;
+
+  emit('request', req);
+  cdp.emit('Network.requestWillBeSent', {
+    requestId: 'cdp-req-1',
+    request: {url: 'https://x/redirect-submit', method: 'POST'},
+    initiator: {type: 'script'},
+  });
+  cdp.emit('Network.loadingFinished', {requestId: 'cdp-req-1'});
+
+  const cached = await (
+    req as unknown as {[responseBodyCacheSymbol]: Promise<unknown>}
+  )[responseBodyCacheSymbol];
+  assert.deepEqual(cached, {
+    ok: true,
+    buffer: Buffer.from('{"status":true}'),
+  });
 });

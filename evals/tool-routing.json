@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "expectedToolCount": 24,
+  "expectedToolCount": 29,
   "cases": [
     {
       "id": "console-errors",
@@ -241,6 +241,50 @@
       "prompt": "列出当前页面的 frame 和 iframe，但不要改变当前执行上下文。",
       "expectedTool": "select_frame",
       "expectedArgs": {}
+    },
+    {
+      "id": "snapshot-main-container",
+      "category": "observability",
+      "prompt": "Capture a read-only accessibility tree snapshot of the main element so I can see button and input refs.",
+      "expectedTool": "take_snapshot",
+      "expectedArgs": {"selector": "main"}
+    },
+    {
+      "id": "fill-input-confirmed",
+      "category": "destructive_actions",
+      "prompt": "Fill the input matching input[name=\"email\"] with user@example.com and press Enter. I explicitly authorize this edit.",
+      "expectedTool": "fill_element",
+      "expectedArgs": {
+        "selector": "input[name=\"email\"]",
+        "value": "user@example.com",
+        "pressEnter": true,
+        "confirm": true
+      }
+    },
+    {
+      "id": "select-dropdown-option",
+      "category": "destructive_actions",
+      "prompt": "Select option NS in the <select name=\"type\"> dropdown. I explicitly confirm changing this selection.",
+      "expectedTool": "select_option",
+      "expectedArgs": {
+        "selector": "select[name=\"type\"]",
+        "values": "NS",
+        "confirm": true
+      }
+    },
+    {
+      "id": "wait-for-url-transition",
+      "category": "page_frame",
+      "prompt": "Wait until the current page URL includes /dashboard after login.",
+      "expectedTool": "wait_for",
+      "expectedArgs": {"urlIncludes": "/dashboard"}
+    },
+    {
+      "id": "accept-confirm-dialog",
+      "category": "page_frame",
+      "prompt": "Accept the open browser confirm dialog on the selected page.",
+      "expectedTool": "handle_dialog",
+      "expectedArgs": {"action": "accept"}
     }
   ]
 }

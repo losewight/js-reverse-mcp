@@ -162,9 +162,18 @@ export const selectPage = defineTool({
 // Default referer for anti-detection (matches Scrapling's google_search=True behavior)
 const DEFAULT_REFERER = 'https://www.google.com/';
 
+const waitUntilSchema = {
+  waitUntil: zod
+    .enum(['domcontentloaded', 'load', 'networkidle'])
+    .optional()
+    .describe(
+      'Navigation wait condition: "domcontentloaded" (default, fast), "load", or "networkidle". Use "load" or "networkidle" when waiting for redirects or initial page requests to settle.',
+    ),
+};
+
 export const newPage = defineTool({
   name: 'new_page',
-  description: `Opens a separate browser page for a URL, reusing an existing about:blank startup tab when available. Use this when the task needs another tab or should preserve the currently selected page; use navigate_page to change the URL in the existing selected page instead. It waits for DOMContentLoaded, not every background resource, and then makes the opened page the target for later tools. It preserves cookies, storage, cache, and other browser state; use clear_site_data separately when a clean replay is required.`,
+  description: `Opens a separate browser page for a URL, reusing an existing about:blank startup tab when available. Use this when the task needs another tab or should preserve the currently selected page; use navigate_page to change the URL in the existing selected page instead. It waits for DOMContentLoaded by default (configurable via waitUntil), and makes the opened page the target for later tools. It preserves cookies, storage, cache, and other browser state; use clear_site_data separately when a clean replay is required.`,
   annotations: {
     title: 'New Page',
     category: ToolCategory.NAVIGATION,
@@ -176,10 +185,12 @@ export const newPage = defineTool({
       .describe(
         'Absolute URL to load in a separate or reusable blank page. Use navigate_page instead when the current selected page should be reused.',
       ),
+    ...waitUntilSchema,
     ...timeoutSchema,
   },
   handler: async (request, response, context) => {
     assertBrowserUrlAllowed(request.params.url);
+    const waitUntil = request.params.waitUntil ?? 'domcontentloaded';
     // launchPersistentContext opens an initial about:blank tab on startup.
     // If a blank tab is still around (either the startup one or an explicitly
     // requested one), navigate it in place instead of opening another tab —
@@ -197,10 +208,15 @@ export const newPage = defineTool({
     // CDP session that WaitForHelper creates (Page.frameStartedNavigating listener).
     await page.goto(request.params.url, {
       timeout: request.params.timeout ?? DEFAULT_NAV_TIMEOUT,
-      waitUntil: 'domcontentloaded',
+      waitUntil,
       referer: DEFAULT_REFERER,
     });
     assertBrowserUrlAllowed(page.url());
+    if (page.url() !== request.params.url) {
+      response.appendResponseLine(
+        `Opened ${request.params.url} (final URL: ${page.url()}).`,
+      );
+    }
 
     response.setIncludePages(true);
   },
@@ -208,7 +224,7 @@ export const newPage = defineTool({
 
 export const navigatePage = defineTool({
   name: 'navigate_page',
-  description: `Navigates, reloads, or moves through history in the currently selected page. Use it to reproduce requests, trigger configured breakpoints, refresh scripts, or continue a workflow in the same tab; use new_page when a separate tab is required. It does not clear cookies, storage, cache, or site data, so call clear_site_data first only when a clean replay is intended. It waits for DOMContentLoaded rather than every background resource; if a breakpoint pauses loading, use get_paused_info and then pause_or_resume(action="resume"). Navigation invalidates old script IDs, while tracked URL and XHR/Fetch breakpoints are restored when possible.`,
+  description: `Navigates, reloads, or moves through history in the currently selected page. Use it to reproduce requests, trigger configured breakpoints, refresh scripts, or continue a workflow in the same tab; use new_page when a separate tab is required. It does not clear cookies, storage, cache, or site data, so call clear_site_data first only when a clean replay is intended. It waits for DOMContentLoaded by default (configurable via waitUntil); if a breakpoint pauses loading, use get_paused_info and then pause_or_resume(action="resume"). Navigation invalidates old script IDs, while tracked URL and XHR/Fetch breakpoints are restored when possible.`,
   annotations: {
     title: 'Navigate Page',
     category: ToolCategory.NAVIGATION,
@@ -227,10 +243,12 @@ export const navigatePage = defineTool({
       .describe(
         'Target URL for type=url. Do not pass it for back, forward, or reload.',
       ),
+    ...waitUntilSchema,
     ...timeoutSchema,
   },
   handler: async (request, response, context) => {
     const page = context.getSelectedPage();
+    const waitUntil = request.params.waitUntil ?? 'domcontentloaded';
     const options = {
       timeout: request.params.timeout ?? DEFAULT_NAV_TIMEOUT,
     };
@@ -281,7 +299,7 @@ export const navigatePage = defineTool({
           const result = await waitForNavigationOrPause(
             page.goto(targetUrl, {
               ...options,
-              waitUntil: 'domcontentloaded',
+              waitUntil,
               referer: DEFAULT_REFERER,
             }),
             debugger_,
@@ -294,8 +312,11 @@ export const navigatePage = defineTool({
               await rebuildScriptsAfterNavigationFailure(context, debugger_);
             }
             navigationCompleted = true;
+            const finalUrl = page.url();
             response.appendResponseLine(
-              `Successfully navigated to ${targetUrl}.`,
+              finalUrl !== targetUrl
+                ? `Successfully navigated to ${targetUrl} (final URL: ${finalUrl}).`
+                : `Successfully navigated to ${targetUrl}.`,
             );
             response.appendResponseLine(
               'Note: Any previously obtained script IDs are now invalid. Use script URLs instead.',
@@ -315,7 +336,7 @@ export const navigatePage = defineTool({
           const result = await waitForNavigationOrPause(
             page.goBack({
               ...options,
-              waitUntil: 'domcontentloaded',
+              waitUntil,
             }),
             debugger_,
             () => context.stopPageLoading(page),
@@ -352,7 +373,7 @@ export const navigatePage = defineTool({
           const result = await waitForNavigationOrPause(
             page.goForward({
               ...options,
-              waitUntil: 'domcontentloaded',
+              waitUntil,
             }),
             debugger_,
             () => context.stopPageLoading(page),
@@ -389,7 +410,7 @@ export const navigatePage = defineTool({
           const result = await waitForNavigationOrPause(
             page.reload({
               ...options,
-              waitUntil: 'domcontentloaded',
+              waitUntil,
             }),
             debugger_,
             () => context.stopPageLoading(page),

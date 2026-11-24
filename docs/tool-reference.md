@@ -2,7 +2,7 @@
 
 # Chrome DevTools MCP Tool Reference
 
-**Total: 24 tools.**
+**Total: 29 tools.**
 
 Every tool declares an MCP output schema. Successful calls and errors raised by
 tool handlers or runtime operations return `structuredContent` with a stable
@@ -11,22 +11,27 @@ envelope: `ok`, `tool`, `summary`, optional machine-readable `data`, and an
 input validation errors use the standard MCP/JSON-RPC error response. Text
 content is kept for human-readable compatibility.
 
-- **[Navigation automation](#navigation-automation)** (4 tools)
+- **[Navigation automation](#navigation-automation)** (8 tools)
   - [`click_element`](#click_element)
+  - [`fill_element`](#fill_element)
+  - [`handle_dialog`](#handle_dialog)
   - [`navigate_page`](#navigate_page)
   - [`new_page`](#new_page)
+  - [`select_option`](#select_option)
   - [`select_page`](#select_page)
+  - [`wait_for`](#wait_for)
 - **[Browser state](#browser-state)** (1 tool)
   - [`clear_site_data`](#clear_site_data)
 - **[Network](#network)** (3 tools)
   - [`clear_network_requests`](#clear_network_requests)
   - [`get_websocket_messages`](#get_websocket_messages)
   - [`list_network_requests`](#list_network_requests)
-- **[Debugging](#debugging)** (4 tools)
+- **[Debugging](#debugging)** (5 tools)
   - [`evaluate_script`](#evaluate_script)
   - [`list_console_messages`](#list_console_messages)
   - [`select_frame`](#select_frame)
   - [`take_screenshot`](#take_screenshot)
+  - [`take_snapshot`](#take_snapshot)
 - **[JS Reverse Engineering](#js-reverse-engineering)** (12 tools)
   - [`break_on_xhr`](#break_on_xhr)
   - [`get_paused_info`](#get_paused_info)
@@ -45,39 +50,85 @@ content is kept for human-readable compatibility.
 
 ### `click_element`
 
-**Description:** Performs one verified, auditable click in the currently selected frame. Use it when the task requires activating a known button, link, or control after selecting the correct page/frame and identifying a CSS selector; it is the preferred minimal interaction primitive over arbitrary [`evaluate_script`](#evaluate_script) code. It does not discover elements, type text, or silently guess among matches: the selector must resolve to exactly one element unless index is explicit, and the chosen element must be visible. A click can submit data, navigate, or trigger external effects, so confirm=true is required and the result reports the exact resolved element.
+**Description:** Performs one verified, auditable click in the currently selected frame. Use it when the task requires activating a known button, link, or control after selecting the correct page/frame and identifying a CSS selector or [`take_snapshot`](#take_snapshot) ref; it is the preferred minimal interaction primitive over arbitrary [`evaluate_script`](#evaluate_script) code. The target must resolve to exactly one visible element unless index is explicit. A click can submit data, navigate, or trigger external effects, so confirm=true is required and the result reports the exact resolved element.
 
 **Parameters:**
 
 - **button** (enum: "left", "middle", "right") _(optional)_: Mouse button. Defaults to left.
 - **confirm** (boolean) _(optional)_: Must be true to authorize this specific click because it can submit data, navigate, or trigger external side effects.
-- **index** (integer) _(optional)_: Explicit zero-based match index. Required when the selector matches more than one element.
+- **index** (integer) _(optional)_: Explicit zero-based match index. Required when the target matches more than one element.
 - **modifiers** (array) _(optional)_: Optional keyboard modifiers held during the click.
-- **selector** (string) **(required)**: CSS selector evaluated only in the currently selected frame. Use [`select_frame`](#select_frame) first when the target is inside an iframe.
+- **ref** (string) _(optional)_: Element ref from [`take_snapshot`](#take_snapshot) (for example, "e12"). Provide either selector or ref.
+- **selector** (string) _(optional)_: CSS selector evaluated only in the currently selected frame. Use [`select_frame`](#select_frame) first when the target is inside an iframe. Provide either selector or ref.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+
+---
+
+### `fill_element`
+
+**Description:** Fills text into one verified visible input, textarea, or contenteditable element in the currently selected frame using a CSS selector or [`take_snapshot`](#take_snapshot) ref. Fires native input/change events cleanly for React, Vue, and Angular forms; for &lt;select&gt; elements use [`select_option`](#select_option) instead. Requires confirm=true.
+
+**Parameters:**
+
+- **confirm** (boolean) _(optional)_: Must be true to authorize filling this element because it modifies page form state.
+- **index** (integer) _(optional)_: Explicit zero-based match index. Required when the target matches more than one element.
+- **pressEnter** (boolean) _(optional)_: Press Enter after filling the value. Defaults to false.
+- **ref** (string) _(optional)_: Element ref from [`take_snapshot`](#take_snapshot) (for example, "e12"). Provide either selector or ref.
+- **selector** (string) _(optional)_: CSS selector evaluated only in the currently selected frame. Use [`select_frame`](#select_frame) first when the target is inside an iframe. Provide either selector or ref.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+- **value** (string) **(required)**: Text to fill into the element. Pass an empty string to clear existing content.
+
+---
+
+### `handle_dialog`
+
+**Description:** Inspects, accepts, or dismisses an open native JavaScript browser dialog (alert, confirm, prompt, or beforeunload) on the selected page. Use action="inspect" to read dialog details without closing it, or action="accept"/"dismiss" to respond and unblock page interaction.
+
+**Parameters:**
+
+- **action** (enum: "inspect", "accept", "dismiss") **(required)**: Action for the open browser dialog: "inspect" reads details without closing, "accept" confirms (with optional promptText), and "dismiss" cancels.
+- **promptText** (string) _(optional)_: Optional text to enter when accepting a prompt() dialog. Ignored for non-prompt dialogs or dismiss/inspect.
 
 ---
 
 ### `navigate_page`
 
-**Description:** Navigates, reloads, or moves through history in the currently selected page. Use it to reproduce requests, trigger configured breakpoints, refresh scripts, or continue a workflow in the same tab; use [`new_page`](#new_page) when a separate tab is required. It does not clear cookies, storage, cache, or site data, so call [`clear_site_data`](#clear_site_data) first only when a clean replay is intended. It waits for DOMContentLoaded rather than every background resource; if a breakpoint pauses loading, use [`get_paused_info`](#get_paused_info) and then [`pause_or_resume`](#pause_or_resume)(action="resume"). Navigation invalidates old script IDs, while tracked URL and XHR/Fetch breakpoints are restored when possible.
+**Description:** Navigates, reloads, or moves through history in the currently selected page. Use it to reproduce requests, trigger configured breakpoints, refresh scripts, or continue a workflow in the same tab; use [`new_page`](#new_page) when a separate tab is required. It does not clear cookies, storage, cache, or site data, so call [`clear_site_data`](#clear_site_data) first only when a clean replay is intended. It waits for DOMContentLoaded by default (configurable via waitUntil); if a breakpoint pauses loading, use [`get_paused_info`](#get_paused_info) and then [`pause_or_resume`](#pause_or_resume)(action="resume"). Navigation invalidates old script IDs, while tracked URL and XHR/Fetch breakpoints are restored when possible.
 
 **Parameters:**
 
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 - **type** (enum: "url", "back", "forward", "reload") _(optional)_: Navigation action for the selected page: url, back, forward, or reload. Use type=url together with url; omit type only when url is provided.
 - **url** (string) _(optional)_: Target URL for type=url. Do not pass it for back, forward, or reload.
+- **waitUntil** (enum: "domcontentloaded", "load", "networkidle") _(optional)_: Navigation wait condition: "domcontentloaded" (default, fast), "load", or "networkidle". Use "load" or "networkidle" when waiting for redirects or initial page requests to settle.
 
 ---
 
 ### `new_page`
 
-**Description:** Opens a separate browser page for a URL, reusing an existing about:blank startup tab when available. Use this when the task needs another tab or should preserve the currently selected page; use [`navigate_page`](#navigate_page) to change the URL in the existing selected page instead. It waits for DOMContentLoaded, not every background resource, and then makes the opened page the target for later tools. It preserves cookies, storage, cache, and other browser state; use [`clear_site_data`](#clear_site_data) separately when a clean replay is required.
+**Description:** Opens a separate browser page for a URL, reusing an existing about:blank startup tab when available. Use this when the task needs another tab or should preserve the currently selected page; use [`navigate_page`](#navigate_page) to change the URL in the existing selected page instead. It waits for DOMContentLoaded by default (configurable via waitUntil), and makes the opened page the target for later tools. It preserves cookies, storage, cache, and other browser state; use [`clear_site_data`](#clear_site_data) separately when a clean replay is required.
 
 **Parameters:**
 
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 - **url** (string) **(required)**: Absolute URL to load in a separate or reusable blank page. Use [`navigate_page`](#navigate_page) instead when the current selected page should be reused.
+- **waitUntil** (enum: "domcontentloaded", "load", "networkidle") _(optional)_: Navigation wait condition: "domcontentloaded" (default, fast), "load", or "networkidle". Use "load" or "networkidle" when waiting for redirects or initial page requests to settle.
+
+---
+
+### `select_option`
+
+**Description:** Selects one or more options in a verified visible &lt;select&gt; element in the currently selected frame using a CSS selector or [`take_snapshot`](#take_snapshot) ref. By default matches by option value or label; use matchBy to disambiguate value, label, or 0-based option index. Requires confirm=true.
+
+**Parameters:**
+
+- **confirm** (boolean) _(optional)_: Must be true to authorize changing the selected option on this element.
+- **index** (integer) _(optional)_: Explicit zero-based match index. Required when the target matches more than one element.
+- **matchBy** (enum: "auto", "value", "label", "index") _(optional)_: How to match values against &lt;option&gt; elements: "auto" (value or label, default), "value", "label", or "index".
+- **ref** (string) _(optional)_: Element ref from [`take_snapshot`](#take_snapshot) (for example, "e12"). Provide either selector or ref.
+- **selector** (string) _(optional)_: CSS selector evaluated only in the currently selected frame. Use [`select_frame`](#select_frame) first when the target is inside an iframe. Provide either selector or ref.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+- **values** (unknown) **(required)**: Option value(s), label(s), or 0-based option index strings to select.
 
 ---
 
@@ -90,6 +141,21 @@ content is kept for human-readable compatibility.
 - **listPageIdx** (integer) _(optional)_: Zero-based pagination index for the page listing only. This is not the pageIdx used to select a browser page. Defaults to 0.
 - **pageIdx** (number) _(optional)_: Snapshot index from the latest page listing. Pass it to make that page the target for later tools; omit it to list pages without changing selection. Re-list after pages open or close because indices can shift.
 - **pageSize** (integer) _(optional)_: Maximum pages to list per response. Defaults to 20.
+
+---
+
+### `wait_for`
+
+**Description:** Waits for a page condition in the selected page or frame: a CSS selector state (visible, hidden, attached, detached), visible text, URL substring match, or document load state (domcontentloaded, load, networkidle). Prefer this over polling loops in [`evaluate_script`](#evaluate_script) when waiting after clicks, SPA transitions, or async form submissions.
+
+**Parameters:**
+
+- **loadState** (enum: "domcontentloaded", "load", "networkidle") _(optional)_: Page load state to wait for.
+- **selector** (string) _(optional)_: CSS selector in the selected frame to wait for according to state.
+- **state** (enum: "visible", "hidden", "attached", "detached") _(optional)_: Target state when selector is provided. Defaults to visible.
+- **text** (string) _(optional)_: Visible text substring to wait for in any frame of the page.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+- **urlIncludes** (string) _(optional)_: Substring that the selected page URL must contain.
 
 ---
 
@@ -171,6 +237,7 @@ content is kept for human-readable compatibility.
 - **localFilePath** (string) _(optional)_: Absolute path to one host file passed as localFile; the browser never reads the path directly. Running-page input is limited to 10 MiB, while paused call-frame input remains limited to 512 KiB. Relative paths, file:// URLs, globs, ~, and directories are rejected, access is subject to --allowedRoots, and file contents may expose sensitive host data.
 - **mainWorld** (boolean) _(optional)_: Running-page mode only: false uses the selected frame's isolated context; true uses that frame's page main world to access application-defined globals. When execution is paused, evaluation always targets frameIndex and this option is ignored.
 - **outputFile** (string) _(optional)_: Save the exact result locally instead of returning bounded inline content. JSON-serializable values are written as JSON text and ArrayBuffer/typed arrays as raw bytes; the returned filename is resolved and subject to --allowedRoots.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 
 ---
 
@@ -211,6 +278,20 @@ content is kept for human-readable compatibility.
 - **format** (enum: "png", "jpeg") _(optional)_: Image format for the attachment or saved file. Defaults to png; use jpeg when smaller lossy output is preferred.
 - **fullPage** (boolean) _(optional)_: Capture the entire scrollable document when true; leave false or omit it for the currently visible viewport.
 - **quality** (number) _(optional)_: Compression quality for JPEG format (0-100). Higher values mean better quality but larger file sizes. Ignored for PNG format.
+
+---
+
+### `take_snapshot`
+
+**Description:** Captures a read-only accessibility (ARIA) tree snapshot of the selected frame or a CSS-scoped container, returning element roles, accessible names, states, and stable [ref=eN] identifiers for [`click_element`](#click_element), [`fill_element`](#fill_element), and [`select_option`](#select_option). Prefer this over [`evaluate_script`](#evaluate_script) or [`take_screenshot`](#take_screenshot) when discovering interactive controls, inputs, buttons, or form structure. Use selector (such as "main" or "form") or depth on complex pages to avoid sidebar noise and truncation.
+
+**Parameters:**
+
+- **boxes** (boolean) _(optional)_: Include viewport bounding boxes [box=x,y,width,height] for elements. Defaults to false.
+- **depth** (integer) _(optional)_: Optional maximum tree depth to capture. Omit for full depth.
+- **index** (integer) _(optional)_: Zero-based match index when selector matches multiple elements. Defaults to 0.
+- **maxChars** (integer) _(optional)_: Maximum inline snapshot characters (default: 12000). Narrow with selector or depth when output is truncated.
+- **selector** (string) _(optional)_: Optional CSS selector in the selected frame to scope the snapshot to a specific container (for example, "main", "form", or "#content").
 
 ---
 

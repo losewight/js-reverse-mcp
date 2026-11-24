@@ -162,18 +162,23 @@ npm run build
 
 **何时开 `--cloak`**：只在以上还不够、被站点指纹拦截时才用。详见 [docs/cloak.md](docs/cloak.md)。
 
-## 工具列表（24 个）
+## 工具列表（29 个）
 
 ### 页面与导航
 
-| 工具              | 描述                                       |
-| ----------------- | ------------------------------------------ |
-| `select_page`     | 列出打开的页面，或按索引选择调试上下文     |
-| `new_page`        | 创建新页面并导航到 URL                     |
-| `navigate_page`   | 导航、后退、前进或刷新页面                 |
-| `select_frame`    | 列出所有 frame（iframe），或选择执行上下文 |
-| `click_element`   | 严格匹配并点击当前 frame 中的单个可见元素  |
-| `take_screenshot` | 截取页面截图                               |
+| 工具              | 描述                                                                  |
+| ----------------- | --------------------------------------------------------------------- |
+| `select_page`     | 列出打开的页面，或按索引选择调试上下文                                |
+| `new_page`        | 创建新页面并导航到 URL                                                |
+| `navigate_page`   | 导航、后退、前进或刷新页面                                            |
+| `select_frame`    | 列出所有 frame（iframe），或选择执行上下文                            |
+| `click_element`   | 严格匹配并点击当前 frame 中的单个可见元素（支持 CSS 或 snapshot ref） |
+| `fill_element`    | 向当前 frame 中的单个可见输入框/文本域填入内容                        |
+| `select_option`   | 在当前 frame 中的单个可见 `<select>` 下拉框选择选项                   |
+| `handle_dialog`   | 查看、确认或取消浏览器原生 `alert`/`confirm`/`prompt` 弹窗            |
+| `wait_for`        | 等待选择器状态、可见文本、URL 变化或页面加载状态                      |
+| `take_snapshot`   | 只读获取当前页面/指定容器的 ARIA 无障碍快照及 `[ref=...]` 句柄        |
+| `take_screenshot` | 截取页面截图                                                          |
 
 ### 脚本分析
 

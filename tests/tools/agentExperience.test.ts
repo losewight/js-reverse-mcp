@@ -234,6 +234,7 @@ test('destructive tools reject calls without explicit confirmation', async () =>
           function: '() => 1',
           mainWorld: false,
           confirmOverwrite: false,
+          timeout: undefined,
         },
       },
       {} as never,

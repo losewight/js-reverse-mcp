@@ -14,7 +14,11 @@ import type {JSHandle} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
 
 import {ToolCategory} from './categories.js';
-import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
+import {
+  createToolOutputSchema,
+  defineTool,
+  timeoutSchema,
+} from './ToolDefinition.js';
 
 // Default script evaluation timeout in milliseconds (30 seconds)
 const DEFAULT_SCRIPT_TIMEOUT = 30000;
@@ -141,15 +145,46 @@ async function runCancellableEvaluation<T>(
   signal: AbortSignal | undefined,
   debugger_: DebuggerContext,
   operation: () => Promise<T>,
+  timeoutMs?: number,
 ): Promise<T> {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Aborted');
+  }
   const terminate = () => {
-    void debugger_.terminateExecution().catch(() => undefined);
+    try {
+      void debugger_.terminateExecution().catch(() => undefined);
+    } catch {
+      // Ignore synchronous cleanup errors during cancellation.
+    }
   };
-  signal?.throwIfAborted();
   signal?.addEventListener('abort', terminate, {once: true});
+  if (timeoutMs === undefined || timeoutMs <= 0) {
+    try {
+      return await operation();
+    } finally {
+      signal?.removeEventListener('abort', terminate);
+    }
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      terminate();
+      reject(
+        new ToolError(
+          'TIMEOUT',
+          `Script evaluation timed out after ${timeoutMs}ms.`,
+          {retryable: true},
+        ),
+      );
+    }, timeoutMs);
+  });
   try {
-    return await operation();
+    return await Promise.race([operation(), timeoutPromise]);
   } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
     signal?.removeEventListener('abort', terminate);
   }
 }
@@ -219,6 +254,7 @@ export const evaluateScript = defineTool({
       .describe(
         'Absolute path to one host file passed as localFile; the browser never reads the path directly. Running-page input is limited to 10 MiB, while paused call-frame input remains limited to 512 KiB. Relative paths, file:// URLs, globs, ~, and directories are rejected, access is subject to --allowedRoots, and file contents may expose sensitive host data.',
       ),
+    ...timeoutSchema,
   },
   handler: async (request, response, context) => {
     if (!request.params.confirm) {
@@ -233,7 +269,15 @@ export const evaluateScript = defineTool({
       frameIndex,
       outputFile,
       localFilePath,
+      timeout,
     } = request.params;
+    const openDialog = context.getDialog?.();
+    if (openDialog) {
+      throw new ToolError(
+        'PRECONDITION_FAILED',
+        `A browser ${openDialog.type()} dialog is open ("${openDialog.message()}"). Handle it with handle_dialog before evaluating scripts.`,
+      );
+    }
     const localFile = localFilePath
       ? await loadLocalFile(localFilePath, request.signal)
       : undefined;
@@ -459,6 +503,7 @@ export const evaluateScript = defineTool({
             false,
           );
         },
+        timeout,
       );
 
       await handleEvalResult(result as string);
@@ -468,8 +513,11 @@ export const evaluateScript = defineTool({
     let fnHandle: JSHandle<unknown> | undefined;
     try {
       const frame = context.getSelectedFrame();
-      fnHandle = await runCancellableEvaluation(request.signal, debugger_, () =>
-        frame.evaluateHandle(`(${wrapResultAsync()})`),
+      fnHandle = await runCancellableEvaluation(
+        request.signal,
+        debugger_,
+        () => frame.evaluateHandle(`(${wrapResultAsync()})`),
+        timeout,
       );
       await context.waitForEventsAfterAction(async () => {
         const result = await runCancellableEvaluation(
@@ -480,6 +528,7 @@ export const evaluateScript = defineTool({
               // @ts-expect-error no types.
               return await fn();
             }, fnHandle),
+          timeout,
         );
         await handleEvalResult(result as string);
       });

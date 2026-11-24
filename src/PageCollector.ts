@@ -376,9 +376,13 @@ export class PageCollector<T> {
 export class ConsoleCollector extends PageCollector<ConsoleMessage | Error> {}
 
 const cdpRequestIdSymbol = Symbol('cdpRequestId');
+export const cachedHttpResponseSymbol = Symbol('cachedHttpResponse');
+const cdpBodyFetcherSymbol = Symbol('cdpBodyFetcher');
 const responseBodyPageSymbol = Symbol('responseBodyPage');
 type RequestWithNetworkMetadata = HTTPRequest & {
   [cdpRequestIdSymbol]?: string;
+  [cachedHttpResponseSymbol]?: HTTPResponse;
+  [cdpBodyFetcherSymbol]?: () => Promise<Buffer | undefined>;
   [networkRequestObservedAtSymbol]?: number;
   [responseBodyCacheSymbol]?: Promise<CachedResponseBody>;
   [responseBodySizeSymbol]?: number;
@@ -478,12 +482,42 @@ function withCaptureTimeout<T>(promise: Promise<T>): Promise<T> {
   });
 }
 
+function isEarlyCaptureResponse(req: HTTPRequest, resp: HTTPResponse): boolean {
+  const resourceType =
+    typeof req.resourceType === 'function' ? req.resourceType() : '';
+  if (resourceType !== 'xhr' && resourceType !== 'fetch') {
+    return false;
+  }
+  const contentType =
+    (typeof resp.headers === 'function'
+      ? resp.headers()['content-type']
+      : '') ?? '';
+  return !contentType.toLowerCase().includes('text/event-stream');
+}
+
+function handleResponseForBodyCapture(resp: HTTPResponse): void {
+  let req: RequestWithNetworkMetadata;
+  try {
+    req = resp.request() as RequestWithNetworkMetadata;
+  } catch {
+    return;
+  }
+  if (!req) {
+    return;
+  }
+  req[cachedHttpResponseSymbol] = resp;
+  if (isEarlyCaptureResponse(req, resp)) {
+    captureResponseBody(req);
+  }
+}
+
 /**
  * Eagerly fetch and cache a response body while the producing loader is still
- * alive (called from `requestfinished`). After a navigation the browser evicts
- * the body and a later `body()` call would fail; the cache lets inspect/export
- * still return it. Fire-and-forget: the Promise is stored on the request so
- * concurrent readers await the same capture.
+ * alive (called from `response` for xhr/fetch and from `requestfinished`).
+ * After a navigation the browser evicts the body and a later `body()` call
+ * would fail; the cache lets inspect/export still return it. Fire-and-forget:
+ * the Promise is stored on the request so concurrent readers await the same
+ * capture.
  */
 function captureResponseBody(req: HTTPRequest): void {
   const request = req as RequestWithNetworkMetadata;
@@ -508,8 +542,9 @@ function captureResponseBody(req: HTTPRequest): void {
           reason: 'response body cache generation was invalidated',
         };
       }
-      const resp = await req.response();
-      if (!resp) {
+      const resp = request[cachedHttpResponseSymbol] ?? (await req.response());
+      const cdpFetcher = request[cdpBodyFetcherSymbol];
+      if (!resp && !cdpFetcher) {
         return {ok: false, error: 'No response available'};
       }
       if (
@@ -521,7 +556,7 @@ function captureResponseBody(req: HTTPRequest): void {
           reason: 'response body cache generation was invalidated',
         };
       }
-      const declared = Number(resp.headers()['content-length'] ?? 0);
+      const declared = Number(resp?.headers()['content-length'] ?? 0);
       if (declared > MAX_CACHED_BODY_BYTES) {
         return {
           ok: 'skipped',
@@ -535,28 +570,41 @@ function captureResponseBody(req: HTTPRequest): void {
           reason: 'page cache capture capacity exhausted',
         };
       }
-      const bodyPromise = resp.body();
-      let buffer: Buffer;
-      try {
-        buffer = await withCaptureTimeout(bodyPromise);
-      } catch (error) {
-        if (error instanceof BodyCaptureTimeoutError && reservation) {
-          // The timeout only bounds readers of the cache promise; it does not
-          // cancel Patchright's underlying body allocation. Keep the slot and
-          // byte reservation until that operation really settles so repeated
-          // timeouts cannot create unbounded concurrent allocations.
-          const heldReservation = reservation;
-          reservation = undefined;
-          void bodyPromise
-            .then(
-              () => undefined,
-              () => undefined,
-            )
-            .finally(() => {
-              releaseResponseBodyReservation(state, heldReservation);
-            });
+      const activeReservation = reservation;
+      let buffer: Buffer | undefined;
+      if (resp) {
+        const bodyPromise = resp.body();
+        try {
+          buffer = await withCaptureTimeout(bodyPromise);
+        } catch (error) {
+          if (error instanceof BodyCaptureTimeoutError && reservation) {
+            // The timeout only bounds readers of the cache promise; it does not
+            // cancel Patchright's underlying body allocation. Keep the slot and
+            // byte reservation until that operation really settles so repeated
+            // timeouts cannot create unbounded concurrent allocations.
+            const heldReservation = reservation;
+            reservation = undefined;
+            void bodyPromise
+              .then(
+                () => undefined,
+                () => undefined,
+              )
+              .finally(() => {
+                releaseResponseBodyReservation(state, heldReservation);
+              });
+          }
+          const retryCdpFetcher = request[cdpBodyFetcherSymbol];
+          if (!(error instanceof BodyCaptureTimeoutError) && retryCdpFetcher) {
+            buffer = await withCaptureTimeout(retryCdpFetcher());
+          } else {
+            throw error;
+          }
         }
-        throw error;
+      } else if (cdpFetcher) {
+        buffer = await withCaptureTimeout(cdpFetcher());
+      }
+      if (!buffer) {
+        return {ok: false, error: 'No response body available'};
       }
       if (buffer.length > MAX_CACHED_BODY_BYTES) {
         return {
@@ -566,7 +614,7 @@ function captureResponseBody(req: HTTPRequest): void {
       }
       if (
         responseBodyBudget.get(page) !== state ||
-        state.generation !== reservation.generation ||
+        state.generation !== activeReservation.generation ||
         !state.retained.has(request)
       ) {
         return {
@@ -575,12 +623,15 @@ function captureResponseBody(req: HTTPRequest): void {
         };
       }
       if (
-        state.bytes + state.reservedBytes - reservation.bytes + buffer.length >
+        state.bytes +
+          state.reservedBytes -
+          activeReservation.bytes +
+          buffer.length >
         MAX_CACHED_TOTAL_BYTES
       ) {
         return {ok: 'skipped', reason: 'page cache budget exhausted'};
       }
-      releaseResponseBodyReservation(state, reservation);
+      releaseResponseBodyReservation(state, activeReservation);
       reservation = undefined;
       state.bytes += buffer.length;
       // Record the counted size so eviction can reclaim it from the budget.
@@ -603,6 +654,31 @@ function initiatorKey(url: string, method: string): string {
   return `${method} ${url}`;
 }
 
+function createCdpBodyFetcher(
+  client: Awaited<ReturnType<CdpSessionProvider['getSession']>>,
+  requestId: string,
+): () => Promise<Buffer | undefined> {
+  return async () => {
+    const response = (await client.send('Network.getResponseBody', {
+      requestId,
+    })) as Protocol.Network.GetResponseBodyResponse;
+    return Buffer.from(
+      response.body,
+      response.base64Encoded ? 'base64' : 'utf8',
+    );
+  };
+}
+
+function capMapEntries<K, V>(map: Map<K, V>, maxEntries: number): void {
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    map.delete(oldest);
+  }
+}
+
 export class NetworkCollector extends PageCollector<HTTPRequest> {
   // Initiators keyed by CDP requestId. Requires cdpRequestIdSymbol to have been
   // mapped onto the request, which races against event delivery.
@@ -610,6 +686,17 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
   // Initiators keyed by "METHOD url". Order-independent fallback used when the
   // requestId mapping lost the race, so the initiator is still recoverable.
   #initiatorsByKey = new WeakMap<Page, Map<string, RequestInitiator>>();
+  #cdpRequestsById = new WeakMap<
+    Page,
+    Map<string, RequestWithNetworkMetadata>
+  >();
+  #pendingCdpRequestsByKey = new WeakMap<
+    Page,
+    Map<
+      string,
+      Array<{requestId: string; fetcher: () => Promise<Buffer | undefined>}>
+    >
+  >();
   #cdpListeners = new WeakMap<Page, () => void>();
   #sessionProvider: CdpSessionProvider;
   #cdpRequested = false;
@@ -635,10 +722,16 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
           },
         } as ListenerMap;
       });
-    // Always capture the response body at requestfinished — before a navigation
-    // can evict it — regardless of which listeners variant is supplied.
+    // Always cache HTTPResponse on `response` and capture response bodies early
+    // (on `response` for xhr/fetch and on `requestfinished` for all requests)
+    // before a subsequent navigation can evict them.
     super(context, collect => {
       const map = baseListeners(collect);
+      const existingResponse = map.response;
+      map.response = resp => {
+        handleResponseForBodyCapture(resp);
+        existingResponse?.(resp);
+      };
       const existingFinished = map.requestfinished;
       map.requestfinished = req => {
         captureResponseBody(req);
@@ -730,6 +823,11 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
   async #performInitiatorSetup(page: Page): Promise<void> {
     const initiatorMap = new Map<string, RequestInitiator>();
     const initiatorByKey = new Map<string, RequestInitiator>();
+    const cdpRequestsById = new Map<string, RequestWithNetworkMetadata>();
+    const pendingByKey = new Map<
+      string,
+      Array<{requestId: string; fetcher: () => Promise<Buffer | undefined>}>
+    >();
     const client = await this.#sessionProvider.getSession(page);
     if (!this.storage.has(page)) {
       return;
@@ -740,31 +838,18 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
     const onRequestWillBeSent = (
       event: Protocol.Network.RequestWillBeSentEvent,
     ): void => {
+      const key = initiatorKey(event.request.url, event.request.method);
       if (event.initiator) {
         initiatorMap.set(event.requestId, event.initiator as RequestInitiator);
         // Also key by URL+method so getInitiator can recover the initiator
         // even when the requestId mapping below loses the delivery race.
-        initiatorByKey.set(
-          initiatorKey(event.request.url, event.request.method),
-          event.initiator as RequestInitiator,
-        );
-        // Bound memory: drop oldest entries beyond the cap (Map preserves
-        // insertion order, so the first key is the oldest).
-        while (initiatorMap.size > MAX_INITIATOR_ENTRIES) {
-          const oldest = initiatorMap.keys().next().value;
-          if (oldest === undefined) {
-            break;
-          }
-          initiatorMap.delete(oldest);
-        }
-        while (initiatorByKey.size > MAX_INITIATOR_ENTRIES) {
-          const oldest = initiatorByKey.keys().next().value;
-          if (oldest === undefined) {
-            break;
-          }
-          initiatorByKey.delete(oldest);
-        }
+        initiatorByKey.set(key, event.initiator as RequestInitiator);
+        capMapEntries(initiatorMap, MAX_INITIATOR_ENTRIES);
+        capMapEntries(initiatorByKey, MAX_INITIATOR_ENTRIES);
       }
+
+      const fetcher = createCdpBodyFetcher(client, event.requestId);
+      let matchedReq: RequestWithNetworkMetadata | undefined;
 
       // Map CDP request ID to Playwright Request via URL+method matching.
       const navigations = this.storage.get(page);
@@ -778,10 +863,34 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
               req.method() === event.request.method
             ) {
               req[cdpRequestIdSymbol] = event.requestId;
+              req[cdpBodyFetcherSymbol] = fetcher;
+              matchedReq = req;
               break;
             }
           }
+          if (matchedReq) {
+            break;
+          }
         }
+      }
+
+      if (matchedReq) {
+        cdpRequestsById.set(event.requestId, matchedReq);
+        capMapEntries(cdpRequestsById, MAX_INITIATOR_ENTRIES);
+      } else {
+        const queue = pendingByKey.get(key) ?? [];
+        queue.push({requestId: event.requestId, fetcher});
+        pendingByKey.set(key, queue);
+        capMapEntries(pendingByKey, MAX_INITIATOR_ENTRIES);
+      }
+    };
+
+    const onLoadingFinished = (
+      event: Protocol.Network.LoadingFinishedEvent,
+    ): void => {
+      const req = cdpRequestsById.get(event.requestId);
+      if (req && !req[responseBodyCacheSymbol]) {
+        captureResponseBody(req);
       }
     };
 
@@ -790,6 +899,11 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
         client,
         'Network.requestWillBeSent',
         onRequestWillBeSent,
+      );
+      removeCdpEventListener(
+        client,
+        'Network.loadingFinished',
+        onLoadingFinished,
       );
     };
 
@@ -800,6 +914,7 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
         'Network.requestWillBeSent',
         onRequestWillBeSent,
       );
+      addCdpEventListener(client, 'Network.loadingFinished', onLoadingFinished);
       listenerAttached = true;
       await client.send('Network.enable');
       if (!this.storage.has(page)) {
@@ -809,6 +924,8 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
 
       this.#initiators.set(page, initiatorMap);
       this.#initiatorsByKey.set(page, initiatorByKey);
+      this.#cdpRequestsById.set(page, cdpRequestsById);
+      this.#pendingCdpRequestsByKey.set(page, pendingByKey);
       this.#cdpListeners.set(page, cleanup);
     } catch (error) {
       if (listenerAttached) {
@@ -832,6 +949,8 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
     this.#cdpListeners.delete(page);
     this.#initiators.delete(page);
     this.#initiatorsByKey.delete(page);
+    this.#cdpRequestsById.delete(page);
+    this.#pendingCdpRequestsByKey.delete(page);
     responseBodyBudget.delete(page);
   }
 
@@ -896,11 +1015,28 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
   ): void {
     const navigations = this.storage.get(page) ?? [[]];
     const queue = navigations[0];
-    (withId as RequestWithNetworkMetadata)[responseBodyPageSymbol] = page;
+    const metadata = withId as RequestWithNetworkMetadata;
+    metadata[responseBodyPageSymbol] = page;
+    const pendingByKey = this.#pendingCdpRequestsByKey.get(page);
+    if (pendingByKey && !metadata[cdpRequestIdSymbol]) {
+      const key = initiatorKey(withId.url(), withId.method());
+      const queueForKey = pendingByKey.get(key);
+      const matched = queueForKey?.shift();
+      if (matched) {
+        if (queueForKey && queueForKey.length === 0) {
+          pendingByKey.delete(key);
+        }
+        metadata[cdpRequestIdSymbol] = matched.requestId;
+        metadata[cdpBodyFetcherSymbol] = matched.fetcher;
+        const byId = this.#cdpRequestsById.get(page);
+        if (byId) {
+          byId.set(matched.requestId, metadata);
+          capMapEntries(byId, MAX_INITIATOR_ENTRIES);
+        }
+      }
+    }
     queue.push(withId);
-    getResponseBodyState(page).retained.add(
-      withId as RequestWithNetworkMetadata,
-    );
+    getResponseBodyState(page).retained.add(metadata);
     while (queue.length > MAX_RETAINED_REQUESTS) {
       const evicted = queue.shift();
       if (evicted) {
@@ -953,6 +1089,8 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
           delete metadata[responseBodyCacheSymbol];
           delete metadata[responseBodySizeSymbol];
           delete metadata[responseBodyPageSymbol];
+          delete metadata[cachedHttpResponseSymbol];
+          delete metadata[cdpBodyFetcherSymbol];
         }
       }
       navigations.length = 1;
@@ -960,6 +1098,8 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
     }
     this.#initiators.get(page)?.clear();
     this.#initiatorsByKey.get(page)?.clear();
+    this.#cdpRequestsById.get(page)?.clear();
+    this.#pendingCdpRequestsByKey.get(page)?.clear();
 
     return {requestCount, reclaimedBytes};
   }
@@ -979,6 +1119,12 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
       delete metadata[responseBodyCacheSymbol];
       delete metadata[responseBodySizeSymbol];
       delete metadata[responseBodyPageSymbol];
+      delete metadata[cachedHttpResponseSymbol];
+      delete metadata[cdpBodyFetcherSymbol];
+      const reqId = metadata[cdpRequestIdSymbol];
+      if (reqId) {
+        this.#cdpRequestsById.get(page)?.delete(reqId);
+      }
     }
     if (budget.bytes < 0) {
       budget.bytes = 0;
