@@ -13,6 +13,7 @@ import {logger} from './logger.js';
 import {SingleFlight} from './SingleFlight.js';
 import type {Browser, BrowserContext} from './third_party/index.js';
 import {chromium} from './third_party/index.js';
+import {startWindowGuard, type WindowGuardHandle} from './windowGuard.js';
 
 export type BrowserCloseMode =
   | 'connected-cdp'
@@ -23,6 +24,7 @@ export interface BrowserResult {
   browser: Browser | undefined;
   context: BrowserContext;
   closeMode: BrowserCloseMode;
+  windowGuard?: WindowGuardHandle;
 }
 
 let browserResult: BrowserResult | undefined;
@@ -123,6 +125,7 @@ interface McpLaunchOptions {
   isolated: boolean;
   logFile?: fs.WriteStream;
   cloak?: boolean;
+  pinBottom?: boolean;
 }
 
 export async function launch(
@@ -172,24 +175,37 @@ export async function launch(
     ignoreHTTPSErrors: true,
   };
 
+  const windowGuard =
+    options.pinBottom !== false
+      ? await startWindowGuard({
+          targetExecutablePath: executablePath,
+          logger,
+        })
+      : undefined;
+
   // --isolated mode: launch() + newContext() for clean isolated context.
   // Creates an incognito-like context with no persisted state.
   if (isolated) {
-    const browser = await chromium.launch({
-      channel,
-      executablePath,
-      headless: false,
-      chromiumSandbox: true,
-      args,
-    });
+    try {
+      const browser = await chromium.launch({
+        channel,
+        executablePath,
+        headless: false,
+        chromiumSandbox: true,
+        args,
+      });
 
-    const context = await browser.newContext(contextOptions);
+      const context = await browser.newContext(contextOptions);
 
-    if (context.pages().length === 0) {
-      await context.newPage();
+      if (context.pages().length === 0) {
+        await context.newPage();
+      }
+
+      return {browser, context, closeMode: 'launched', windowGuard};
+    } catch (error) {
+      await windowGuard?.stop();
+      throw error;
     }
-
-    return {browser, context, closeMode: 'launched'};
   }
 
   // Default: launchPersistentContext for full state persistence
@@ -207,8 +223,14 @@ export async function launch(
       ...contextOptions,
     });
 
-    return {browser: undefined, context, closeMode: 'persistent-context'};
+    return {
+      browser: undefined,
+      context,
+      closeMode: 'persistent-context',
+      windowGuard,
+    };
   } catch (error) {
+    await windowGuard?.stop();
     if (isBrowserOccupiedError(error)) {
       throw new Error(
         `${BROWSER_OCCUPIED_MESSAGE} The persistent browser profile is already in use: ${userDataDir}.`,
@@ -233,22 +255,22 @@ export async function ensureBrowserLaunched(
     browserResult = result;
 
     // Clear cached result when browser is manually closed so we can relaunch.
+    const handleBrowserEnded = (eventName: string) => {
+      logger(`Browser ${eventName}, clearing cached browser result`);
+      if (browserResult === result) {
+        browserResult = undefined;
+      }
+      void result.windowGuard?.stop().catch(error => {
+        logger(`Failed to stop window guard on ${eventName}`, error);
+      });
+    };
+
     const {browser, context} = result;
     if (browser) {
-      browser.on('disconnected', () => {
-        logger('Browser disconnected, clearing cached browser result');
-        if (browserResult === result) {
-          browserResult = undefined;
-        }
-      });
+      browser.on('disconnected', () => handleBrowserEnded('disconnected'));
     } else {
       // Persistent context mode (no browser object) — listen on context.
-      context.on('close', () => {
-        logger('Browser context closed, clearing cached browser result');
-        if (browserResult === result) {
-          browserResult = undefined;
-        }
-      });
+      context.on('close', () => handleBrowserEnded('context closed'));
     }
 
     return result;
@@ -287,26 +309,35 @@ export async function closeBrowserResult(
   result: BrowserResult,
   closeReason: string,
 ): Promise<void> {
-  if (result.closeMode === 'connected-cdp' && result.browser) {
-    // The browser belongs to the --browserUrl caller. browser.close() on a CDP
-    // connection disconnects this transport; never send Browser.close.
-    await result.browser.close({reason: closeReason}).catch(error => {
-      logger('Failed to disconnect connected browser transport', error);
-    });
-    return;
-  }
+  try {
+    if (result.closeMode === 'connected-cdp' && result.browser) {
+      // The browser belongs to the --browserUrl caller. browser.close() on a CDP
+      // connection disconnects this transport; never send Browser.close.
+      await result.browser.close({reason: closeReason}).catch(error => {
+        logger('Failed to disconnect connected browser transport', error);
+      });
+      return;
+    }
 
-  if (result.closeMode === 'launched' && result.browser) {
+    if (result.closeMode === 'launched' && result.browser) {
+      await result.context.close({reason: closeReason}).catch(error => {
+        logger('Failed to close browser context during shutdown', error);
+      });
+      await result.browser.close({reason: closeReason}).catch(error => {
+        logger('Failed to close browser during shutdown', error);
+      });
+      return;
+    }
+
     await result.context.close({reason: closeReason}).catch(error => {
-      logger('Failed to close browser context during shutdown', error);
+      logger(
+        'Failed to close persistent browser context during shutdown',
+        error,
+      );
     });
-    await result.browser.close({reason: closeReason}).catch(error => {
-      logger('Failed to close browser during shutdown', error);
+  } finally {
+    await result.windowGuard?.stop().catch(error => {
+      logger('Failed to stop window guard during shutdown', error);
     });
-    return;
   }
-
-  await result.context.close({reason: closeReason}).catch(error => {
-    logger('Failed to close persistent browser context during shutdown', error);
-  });
 }

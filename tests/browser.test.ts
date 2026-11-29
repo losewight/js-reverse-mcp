@@ -102,3 +102,21 @@ test('closing a persistent launch closes only its owned context', async () => {
   );
   assert.deepEqual(calls, ['context.close']);
 });
+
+test('closing a browser result stops an attached window guard', async () => {
+  const calls: string[] = [];
+  await closeBrowserResult(
+    {
+      browser: undefined,
+      context: {close: async () => calls.push('context.close')},
+      closeMode: 'persistent-context',
+      windowGuard: {
+        stop: async () => {
+          calls.push('windowGuard.stop');
+        },
+      },
+    } as unknown as BrowserResult,
+    'test shutdown',
+  );
+  assert.deepEqual(calls, ['context.close', 'windowGuard.stop']);
+});

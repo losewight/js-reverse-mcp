@@ -465,3 +465,8 @@ content is kept for human-readable compatibility.
 - **`--cloak`**
   Use CloakBrowser stealth-patched Chromium instead of system Chrome. Adds source-level fingerprint patches (canvas/WebGL/audio/GPU). Binary auto-downloads (~200MB) on first use. Identity is persisted per profile in <profile>/.cloak-seed.
   - **Type:** boolean
+
+- **`--pinBottom`**
+  On Windows, keep launched browser windows pinned to the bottom Z-order, shield them from Win+D minimization, and bounce unexpected focus steals back while automation runs (uses AutoHotkey v2; pass --no-pinBottom to disable).
+  - **Type:** boolean
+  - **Default:** `true`

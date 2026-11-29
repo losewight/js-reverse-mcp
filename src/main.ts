@@ -116,6 +116,7 @@ async function getContext(): Promise<McpContext> {
       isolated: args.isolated,
       logFile,
       cloak: args.cloak,
+      pinBottom: args.pinBottom,
     });
   }
 
