@@ -37,7 +37,10 @@ import {
   type CallToolResult,
   SetLevelRequestSchema,
 } from './third_party/index.js';
-import {runAbortableOperation} from './ToolCallRunner.js';
+import {
+  raceWithSignalAndTimeout,
+  runAbortableOperation,
+} from './ToolCallRunner.js';
 import {normalizeToolError} from './ToolError.js';
 import * as consoleTools from './tools/console.js';
 import * as debuggerTools from './tools/debugger.js';
@@ -105,7 +108,7 @@ let context: McpContext | undefined;
 // anti-bot systems check for Object.defineProperty tampering. Source-level
 // fingerprint patches (canvas/WebGL/GPU) are opt-in via --cloak.
 
-async function getContext(): Promise<McpContext> {
+async function getContext(signal?: AbortSignal): Promise<McpContext> {
   let result: BrowserResult;
   if (args.browserUrl) {
     result = await ensureBrowserConnected({
@@ -122,7 +125,14 @@ async function getContext(): Promise<McpContext> {
 
   if (!context || context.browserContext !== result.context) {
     context?.dispose();
-    context = await McpContext.from(result.context, logger);
+    const created = await McpContext.from(result.context, logger);
+    if (signal?.aborted) {
+      created.dispose();
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new Error('Aborted while initializing MCP context');
+    }
+    context = created;
   }
   return context;
 }
@@ -144,6 +154,8 @@ Some tools can read from and write to the local filesystem. ${
 
 const toolMutex = new Mutex();
 const DEFAULT_TOOL_TIMEOUT_MS = 35_000;
+const CONTEXT_INIT_TIMEOUT_MS = 120_000;
+const DRAIN_TIMEOUT_MS = 5_000;
 const MAX_TOOL_TIMEOUT_MS = 300_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const PAGE_RECOVERY_TOOLS = new Set([
@@ -204,10 +216,24 @@ function registerTool(tool: ToolDefinition): void {
       try {
         logger(`${tool.name} request: ${formatLogValue(params)}`);
         // Browser startup is shared across callers and can legitimately take
-        // longer than an ordinary tool call (notably the first cloak setup).
-        // Keep the mutex until the shared start settles, then apply the tool's
-        // execution budget to the actual operation.
-        const context = await getContext();
+        // longer than an ordinary tool call (notably the first cloak setup),
+        // but must still be bounded so a stuck startup cannot wedge toolMutex.
+        const initController = new AbortController();
+        const abortInit = () => initController.abort(extra.signal?.reason);
+        extra.signal?.addEventListener('abort', abortInit, {once: true});
+        const resolvedContext = await raceWithSignalAndTimeout(
+          getContext(initController.signal),
+          {
+            signal: extra.signal,
+            timeoutMs: args.cloak
+              ? MAX_TOOL_TIMEOUT_MS
+              : CONTEXT_INIT_TIMEOUT_MS,
+            timeoutMessage: 'Timed out initializing browser context',
+          },
+        ).finally(() => {
+          initController.abort();
+          extra.signal?.removeEventListener('abort', abortInit);
+        });
         logger(`${tool.name} context: resolved`);
 
         const baseTimeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
@@ -230,9 +256,12 @@ function registerTool(tool: ToolDefinition): void {
             signal.throwIfAborted();
 
             if (!PAGE_RECOVERY_TOOLS.has(tool.name)) {
-              assertBrowserUrlAllowed(context.getSelectedPage().url());
+              assertBrowserUrlAllowed(resolvedContext.getSelectedPage().url());
             }
-            await context.ensureCapabilities(tool.capabilities ?? []);
+            await resolvedContext.ensureCapabilities(
+              tool.capabilities ?? [],
+              signal,
+            );
             const response = new McpResponse();
             await tool.handler(
               {
@@ -240,14 +269,14 @@ function registerTool(tool: ToolDefinition): void {
                 signal,
               },
               response,
-              context,
+              resolvedContext,
             );
 
             if (!PAGE_RECOVERY_TOOLS.has(tool.name)) {
-              assertBrowserUrlAllowed(context.getSelectedPage().url());
+              assertBrowserUrlAllowed(resolvedContext.getSelectedPage().url());
             }
 
-            const content = await response.handle(tool.name, context);
+            const content = await response.handle(tool.name, resolvedContext);
             return {
               content,
               structuredContent: response.createStructuredContent(tool.name),
@@ -257,6 +286,27 @@ function registerTool(tool: ToolDefinition): void {
             timeoutMs,
             timeoutMessage: `Tool "${tool.name}" timed out after ${timeoutMs}ms`,
             signal: extra.signal,
+            drainTimeoutMs: DRAIN_TIMEOUT_MS,
+            onDrainTimeout: () => {
+              logger(
+                `${tool.name} did not drain within ${DRAIN_TIMEOUT_MS}ms; resetting MCP context`,
+              );
+              const staleContext = context;
+              context = undefined;
+              if (staleContext) {
+                try {
+                  staleContext.sessionProvider.invalidate(
+                    staleContext.getSelectedFrame(),
+                  );
+                  staleContext.sessionProvider.invalidate(
+                    staleContext.getSelectedPage(),
+                  );
+                } catch {
+                  // Ignore if no page/frame was selected.
+                }
+                staleContext.dispose();
+              }
+            },
           },
         );
       } catch (err) {

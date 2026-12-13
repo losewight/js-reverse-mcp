@@ -7,7 +7,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {runAbortableOperation} from '../src/ToolCallRunner.js';
+import {
+  raceWithSignalAndTimeout,
+  runAbortableOperation,
+} from '../src/ToolCallRunner.js';
 
 test('timeout aborts the operation but waits for its cleanup before settling', async () => {
   const {promise: release, resolve} = Promise.withResolvers<void>();
@@ -61,4 +64,41 @@ test('external cancellation is linked into the operation signal', async () => {
 
   controller.abort(new Error('client cancelled'));
   await assert.rejects(call, /client cancelled/);
+});
+
+test('drainTimeoutMs prevents an uncooperative hung operation from deadlocking callers', async () => {
+  let drainTimedOut = false;
+  const neverResolves = new Promise<void>(() => undefined);
+
+  await assert.rejects(
+    runAbortableOperation(
+      async () => {
+        await neverResolves;
+      },
+      {
+        timeoutMs: 10,
+        timeoutMessage: 'operation timed out',
+        drainTimeoutMs: 15,
+        onDrainTimeout: () => {
+          drainTimedOut = true;
+        },
+      },
+    ),
+    /operation timed out/,
+  );
+
+  assert.equal(drainTimedOut, true);
+});
+
+test('raceWithSignalAndTimeout rejects on timeout and ignores late rejection', async () => {
+  const deferred = Promise.withResolvers<string>();
+  await assert.rejects(
+    raceWithSignalAndTimeout(deferred.promise, {
+      timeoutMs: 10,
+      timeoutMessage: 'handshake timed out',
+    }),
+    /handshake timed out/,
+  );
+  deferred.reject(new Error('late rejection'));
+  await new Promise(resolve => setTimeout(resolve, 5));
 });

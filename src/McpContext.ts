@@ -25,6 +25,7 @@ import type {
   HTTPRequest,
   Page,
 } from './third_party/index.js';
+import {raceWithSignalAndTimeout} from './ToolCallRunner.js';
 import {ToolError} from './ToolError.js';
 import {selectPage} from './tools/pages.js';
 import {CLOSE_PAGE_ERROR} from './tools/ToolDefinition.js';
@@ -39,6 +40,7 @@ import {WebSocketCollector} from './WebSocketCollector.js';
 
 const DEFAULT_TIMEOUT = 5_000;
 const NAVIGATION_TIMEOUT = 10_000;
+const CDP_HANDSHAKE_TIMEOUT_MS = 15_000;
 const MAX_TRAFFIC_SUMMARY_CACHE_ENTRIES = 100;
 
 function getExtensionFromMimeType(mimeType: string) {
@@ -143,27 +145,35 @@ export class McpContext implements Context {
    */
   async ensureCapabilities(
     capabilities: readonly ToolCapability[],
+    signal?: AbortSignal,
   ): Promise<void> {
     for (const capability of capabilities) {
-      await this.#ensureCapability(capability);
+      await this.#ensureCapability(capability, signal);
     }
   }
 
-  async #ensureCapability(capability: ToolCapability): Promise<void> {
+  async #ensureCapability(
+    capability: ToolCapability,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (this.#initializedCapabilities.has(capability)) {
       // A popup can be created by the page between tool calls. Collector init
       // is idempotent and drains any per-page setup already started by the
       // browser-context event, so "capability ready" also covers current pages.
       if (capability === 'network') {
-        await this.#networkCollector.initCdp();
+        await raceWithSignalAndTimeout(this.#networkCollector.initCdp(), {
+          signal,
+        });
       } else if (capability === 'websocket') {
-        await this.#webSocketCollector.init();
+        await raceWithSignalAndTimeout(this.#webSocketCollector.init(), {
+          signal,
+        });
       }
       return;
     }
     const pending = this.#capabilityInitializers.get(capability);
     if (pending) {
-      await pending;
+      await raceWithSignalAndTimeout(pending, {signal});
       return;
     }
 
@@ -177,7 +187,7 @@ export class McpContext implements Context {
           await this.#webSocketCollector.init();
           break;
         case 'debugger':
-          await this.#initDebugger();
+          await this.#initDebugger(this.#selectedFrame, signal);
           break;
         case 'devtools-ui':
           await this.detectOpenDevToolsWindows();
@@ -187,31 +197,72 @@ export class McpContext implements Context {
     })();
     this.#capabilityInitializers.set(capability, initializer);
     try {
-      await initializer;
+      await raceWithSignalAndTimeout(initializer, {signal});
     } finally {
-      this.#capabilityInitializers.delete(capability);
+      if (this.#capabilityInitializers.get(capability) === initializer) {
+        this.#capabilityInitializers.delete(capability);
+      }
     }
   }
 
-  async #initDebugger(frame?: Frame): Promise<void> {
+  async #initDebugger(frame?: Frame, signal?: AbortSignal): Promise<void> {
     const page = this.getSelectedPage();
     if (!page) {
       return;
     }
+    if (frame && frame !== page.mainFrame() && frame.isDetached()) {
+      throw new ToolError(
+        'CONFLICT',
+        'The selected frame was detached before debugger initialization. List frames and retry with the new frame index.',
+        {retryable: true},
+      );
+    }
+    const target = frame && frame !== page.mainFrame() ? frame : page;
     const savedBreakpoints = this.#debuggerContext.getBreakpoints();
     try {
-      let client;
-      if (frame && frame !== page.mainFrame()) {
-        client = await this.sessionProvider.getSession(frame);
-      } else {
-        client = await this.sessionProvider.getSession(page);
-      }
-      await this.#debuggerContext.enable(client);
+      const client = await raceWithSignalAndTimeout(
+        frame && frame !== page.mainFrame()
+          ? this.sessionProvider.getSession(frame)
+          : this.sessionProvider.getSession(page),
+        {
+          signal,
+          timeoutMs: CDP_HANDSHAKE_TIMEOUT_MS,
+          timeoutMessage: 'Timed out creating CDP session',
+        },
+      );
+      await this.#debuggerContext.enable(client, {
+        signal,
+        timeoutMs: CDP_HANDSHAKE_TIMEOUT_MS,
+      });
       if (savedBreakpoints.length > 0) {
-        await this.#debuggerContext.restoreBreakpoints(savedBreakpoints);
+        await raceWithSignalAndTimeout(
+          this.#debuggerContext.restoreBreakpoints(savedBreakpoints),
+          {
+            signal,
+            timeoutMs: CDP_HANDSHAKE_TIMEOUT_MS,
+            timeoutMessage: 'Timed out restoring breakpoints',
+          },
+        );
       }
-      await this.#debuggerContext.restoreXHRBreakpoints();
+      await raceWithSignalAndTimeout(
+        this.#debuggerContext.restoreXHRBreakpoints(),
+        {
+          signal,
+          timeoutMs: CDP_HANDSHAKE_TIMEOUT_MS,
+          timeoutMessage: 'Timed out restoring XHR breakpoints',
+        },
+      );
     } catch (error) {
+      const msg = (
+        error instanceof Error ? error.message : String(error)
+      ).toLowerCase();
+      if (
+        signal?.aborted ||
+        msg.includes('timed out') ||
+        msg.includes('timeout')
+      ) {
+        this.sessionProvider.invalidate(target);
+      }
       this.logger('Failed to initialize debugger context', error);
       throw error;
     }

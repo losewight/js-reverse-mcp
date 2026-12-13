@@ -234,7 +234,10 @@ export type Context = Readonly<{
    * Also reinitializes the debugger for the main page's CDP session.
    */
   resetSelectedFrame(): Promise<void>;
-  ensureCapabilities(capabilities: readonly ToolCapability[]): Promise<void>;
+  ensureCapabilities(
+    capabilities: readonly ToolCapability[],
+    signal?: AbortSignal,
+  ): Promise<void>;
 }>;
 
 export function defineTool<Schema extends zod.ZodRawShape>(

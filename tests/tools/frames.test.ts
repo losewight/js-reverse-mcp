@@ -54,3 +54,34 @@ test('select_frame waits for frame debugger reinitialization', async () => {
     isMainFrame: false,
   });
 });
+
+test('select_frame does not eagerly require the debugger capability', async () => {
+  assert.equal(selectFrame.capabilities, undefined);
+
+  const mainFrame = {
+    parentFrame: () => null,
+    url: () => 'https://example.test/',
+    name: () => '',
+  };
+  const childFrame = {
+    parentFrame: () => mainFrame,
+    url: () => 'https://child.example.test/',
+    name: () => 'child',
+  };
+  let structured: Record<string, unknown> = {};
+  await selectFrame.handler(
+    {params: {}},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (value: Record<string, unknown>) => {
+        structured = value;
+      },
+    } as never,
+    {
+      getSelectedPage: () => ({frames: () => [mainFrame, childFrame]}),
+      getSelectedFrame: () => mainFrame,
+    } as never,
+  );
+
+  assert.equal((structured.frames as unknown[]).length, 2);
+});

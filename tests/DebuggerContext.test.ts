@@ -295,3 +295,42 @@ test('source search includes inline/eval scripts without URLs', async () => {
     },
   ]);
 });
+
+test('enable rolls back cleanly when Debugger.enable hangs and aborts via timeout/signal', async () => {
+  const never = new Promise<Record<string, never>>(() => undefined);
+  const handlers = new Map<string, Set<(payload: unknown) => void>>();
+  const hungSession = {
+    on(event: string, listener: (payload: unknown) => void) {
+      let listeners = handlers.get(event);
+      if (!listeners) {
+        listeners = new Set();
+        handlers.set(event, listeners);
+      }
+      listeners.add(listener);
+      return hungSession;
+    },
+    off(event: string, listener: (payload: unknown) => void) {
+      handlers.get(event)?.delete(listener);
+      return hungSession;
+    },
+    send(method: string) {
+      if (method === 'Debugger.enable') {
+        return never;
+      }
+      return Promise.resolve({});
+    },
+  } as unknown as CDPSession;
+
+  const context = new DebuggerContext();
+  await assert.rejects(
+    context.enable(hungSession, {timeoutMs: 15}),
+    /Timed out waiting for CDP Debugger\.enable/,
+  );
+  assert.equal(context.isEnabled(), false);
+  assert.equal(context.getClient(), null);
+  assert.equal(handlers.get('Debugger.scriptParsed')?.size, 0);
+
+  const healthy = createSession();
+  await context.enable(healthy.session);
+  assert.equal(context.isEnabled(), true);
+});

@@ -8,6 +8,8 @@ interface RunAbortableOperationOptions {
   timeoutMs: number;
   timeoutMessage: string;
   signal?: AbortSignal;
+  drainTimeoutMs?: number;
+  onDrainTimeout?: () => Promise<void> | void;
 }
 
 type SettledResult<T> =
@@ -26,12 +28,61 @@ function abortError(signal: AbortSignal): Error {
 }
 
 /**
+ * Races an operation against an optional AbortSignal and timeout without
+ * leaving unhandled rejections when the guard rejects first.
+ */
+export async function raceWithSignalAndTimeout<T>(
+  promise: Promise<T>,
+  options: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    timeoutMessage?: string;
+  } = {},
+): Promise<T> {
+  const {signal, timeoutMs, timeoutMessage = 'Operation timed out'} = options;
+  if (signal?.aborted) {
+    throw abortError(signal);
+  }
+  if (!signal && (timeoutMs === undefined || timeoutMs <= 0)) {
+    return await promise;
+  }
+
+  // Swallow late rejections if timeout/abort settles first.
+  void promise.catch(() => undefined);
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+
+  const guardPromise = new Promise<never>((_, reject) => {
+    if (signal) {
+      onAbort = () => reject(abortError(signal));
+      signal.addEventListener('abort', onAbort, {once: true});
+    }
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      timeoutId = setTimeout(() => {
+        reject(new Error(timeoutMessage));
+      }, timeoutMs);
+    }
+  });
+
+  try {
+    return await Promise.race([promise, guardPromise]);
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+/**
  * Runs a tool operation with a linked cancellation signal.
  *
  * Cancellation is observable immediately by the operation, but this function
- * does not settle until the underlying promise has settled. Callers can
- * therefore release exclusivity locks in a finally block without allowing a
- * timed-out operation to continue concurrently with the next tool call.
+ * waits for the underlying promise to drain (up to `drainTimeoutMs` when set)
+ * so callers can safely release exclusivity locks without wedging forever.
  */
 export async function runAbortableOperation<T>(
   operation: (signal: AbortSignal) => Promise<T>,
@@ -79,9 +130,26 @@ export async function runAbortableOperation<T>(
     const first = await Promise.race([settled, aborted]);
     if (first === 'aborted' || controller.signal.aborted) {
       // Drain the operation before returning so the caller can safely release
-      // its mutex. Cancellable operations should react to the linked signal.
+      // its mutex, bounded by drainTimeoutMs when configured to prevent deadlocks.
       if (first === 'aborted') {
-        await settled;
+        if (options.drainTimeoutMs === undefined) {
+          await settled;
+        } else {
+          const drained = await raceWithSignalAndTimeout(
+            settled.then(() => true),
+            {
+              timeoutMs: options.drainTimeoutMs,
+              timeoutMessage: 'Operation drain timed out',
+            },
+          ).catch(() => false);
+          if (!drained) {
+            try {
+              await options.onDrainTimeout?.();
+            } catch {
+              // Best-effort cleanup; preserve the original timeout/abort error.
+            }
+          }
+        }
       }
       throw abortError(controller.signal);
     }
