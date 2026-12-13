@@ -78,7 +78,7 @@ export function buildWindowGuardAhkScript(): string {
   return `#Requires AutoHotkey v2.0
 #SingleInstance Off
 #NoTrayIcon
-#MenuMaskKey "vkE8"
+A_MenuMaskKey := "vkE8"
 
 global ParentPid := (A_Args.Length >= 1 && IsInteger(A_Args[1])) ? Integer(A_Args[1]) : ProcessGetParent()
 global TargetExe := (A_Args.Length >= 2 && A_Args[2] != "") ? StrLower(A_Args[2]) : "chrome.exe"
