@@ -8,7 +8,7 @@ import type {DebuggerContext} from '../DebuggerContext.js';
 import type {TrafficSummary} from '../domains/websocket/analyzeTraffic.js';
 import type {RequestInitiator} from '../PageCollector.js';
 import {zod} from '../third_party/index.js';
-import type {Frame, HTTPRequest, Page} from '../third_party/index.js';
+import type {Dialog, Frame, HTTPRequest, Page} from '../third_party/index.js';
 import {TOOL_ERROR_CODES} from '../ToolError.js';
 import type {WebSocketData} from '../WebSocketCollector.js';
 
@@ -115,6 +115,16 @@ export interface Request<Schema extends zod.ZodRawShape> {
 export interface ImageContentData {
   data: string;
   mimeType: string;
+}
+
+export type DialogInterceptMode = 'auto-dismiss' | 'intercept';
+
+export interface LastDialogInfo {
+  type: string;
+  message: string;
+  defaultValue: string;
+  handledBy: 'auto-dismiss' | 'accept' | 'dismiss';
+  timestamp: number;
 }
 
 export interface DevToolsData {
@@ -293,7 +303,16 @@ export type Context = Readonly<{
    * Also reinitializes the debugger for the main page's CDP session.
    */
   resetSelectedFrame(): Promise<void>;
-  ensureCapabilities(capabilities: readonly ToolCapability[]): Promise<void>;
+  getDialog?(): Dialog | undefined;
+  getDialogMode?(): DialogInterceptMode;
+  setDialogMode?(mode: DialogInterceptMode): void;
+  getLastDialog?(): LastDialogInfo | undefined;
+  clearDialog?(): void;
+  recordDialogHandled?(info: LastDialogInfo): void;
+  ensureCapabilities(
+    capabilities: readonly ToolCapability[],
+    signal?: AbortSignal,
+  ): Promise<void>;
 }>;
 
 export function defineTool<

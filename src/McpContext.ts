@@ -31,7 +31,9 @@ import type {
   DeviceEmulationOptions,
   DeviceEmulationState,
   DevToolsData,
+  DialogInterceptMode,
   InitScriptEntry,
+  LastDialogInfo,
   ToolCapability,
 } from './tools/ToolDefinition.js';
 import {createPositiveIdGenerator} from './utils/idGenerator.js';
@@ -77,6 +79,14 @@ export class McpContext implements Context {
   >();
   #blockedUrls = new WeakMap<Page, string[]>();
   #deviceEmulation = new WeakMap<Page, DeviceEmulationState>();
+  #dialogStates = new WeakMap<
+    Page,
+    {
+      mode: DialogInterceptMode;
+      pendingDialog?: Dialog;
+      lastDialog?: LastDialogInfo;
+    }
+  >();
 
   private constructor(browserContext: BrowserContext, logger: Debugger) {
     this.browserContext = browserContext;
@@ -135,13 +145,17 @@ export class McpContext implements Context {
    */
   async ensureCapabilities(
     capabilities: readonly ToolCapability[],
+    signal?: AbortSignal,
   ): Promise<void> {
     for (const capability of capabilities) {
-      await this.#ensureCapability(capability);
+      await this.#ensureCapability(capability, signal);
     }
   }
 
-  async #ensureCapability(capability: ToolCapability): Promise<void> {
+  async #ensureCapability(
+    capability: ToolCapability,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (this.#initializedCapabilities.has(capability)) {
       // A popup can be created by the page between tool calls, or frame
       // selection / detachment may have shifted the active debugger target.
@@ -153,7 +167,7 @@ export class McpContext implements Context {
         await this.#webSocketCollector.init();
       } else if (capability === 'debugger') {
         try {
-          await this.#targetState.ensureDebuggerAttached();
+          await this.#targetState.ensureDebuggerAttached(signal);
         } catch (error) {
           this.#initializedCapabilities.delete('debugger');
           throw error;
@@ -178,7 +192,7 @@ export class McpContext implements Context {
           this.#wsCaptureJustInitialized = true;
           break;
         case 'debugger':
-          await this.#targetState.ensureDebuggerAttached();
+          await this.#targetState.ensureDebuggerAttached(signal);
           break;
         case 'devtools-ui':
           await this.detectOpenDevToolsWindows();
@@ -536,7 +550,65 @@ export class McpContext implements Context {
     return this.#targetState.getPageByIdx(idx);
   }
 
+  #getDialogState(page: Page) {
+    let state = this.#dialogStates.get(page);
+    if (!state) {
+      state = {mode: 'auto-dismiss'};
+      this.#dialogStates.set(page, state);
+    }
+    return state;
+  }
+
+  getDialog(): Dialog | undefined {
+    const page = this.getSelectedPage();
+    return this.#getDialogState(page).pendingDialog;
+  }
+
+  getDialogMode(): DialogInterceptMode {
+    const page = this.getSelectedPage();
+    return this.#getDialogState(page).mode;
+  }
+
+  setDialogMode(mode: DialogInterceptMode): void {
+    const page = this.getSelectedPage();
+    this.#getDialogState(page).mode = mode;
+  }
+
+  getLastDialog(): LastDialogInfo | undefined {
+    const page = this.getSelectedPage();
+    return this.#getDialogState(page).lastDialog;
+  }
+
+  clearDialog(): void {
+    const page = this.getSelectedPage();
+    this.#getDialogState(page).pendingDialog = undefined;
+  }
+
+  recordDialogHandled(info: LastDialogInfo): void {
+    const page = this.getSelectedPage();
+    this.#getDialogState(page).lastDialog = info;
+  }
+
   #dialogHandler = (dialog: Dialog): void => {
+    const page = dialog.page();
+    const state = page
+      ? this.#getDialogState(page)
+      : this.#getDialogState(this.getSelectedPage());
+    if (state.mode === 'intercept') {
+      this.logger(
+        `Intercepted browser dialog (${dialog.type()}): ${dialog.message()}`,
+      );
+      state.pendingDialog = dialog;
+      return;
+    }
+
+    state.lastDialog = {
+      type: dialog.type(),
+      message: dialog.message(),
+      defaultValue: dialog.defaultValue(),
+      handledBy: 'auto-dismiss',
+      timestamp: Date.now(),
+    };
     this.logger(
       `Auto-dismissing browser dialog (${dialog.type()}): ${dialog.message()}`,
     );

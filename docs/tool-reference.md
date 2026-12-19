@@ -2,7 +2,7 @@
 
 # JS Reverse MCP Tool Reference
 
-**Total: 39 tools.**
+**Total: 43 tools.**
 
 This reference is generated from the local server's `tools/list` response and CLI definitions.
 See the [runtime guide](design.en.md) or [中文设计文档](design.md) for target lifetimes, capture windows and side effects.
@@ -13,14 +13,17 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ## Tool index
 
-- **[Navigation automation](#navigation-automation)** (7 tools)
+- **[Navigation automation](#navigation-automation)** (10 tools)
   - [`click_element`](#click_element)
   - [`fill_element`](#fill_element)
+  - [`handle_dialog`](#handle_dialog)
   - [`list_pages`](#list_pages)
   - [`navigate_page`](#navigate_page)
   - [`new_page`](#new_page)
   - [`press_key`](#press_key)
+  - [`select_option`](#select_option)
   - [`select_page`](#select_page)
+  - [`wait_for`](#wait_for)
 - **[Browser state](#browser-state)** (3 tools)
   - [`clear_site_data`](#clear_site_data)
   - [`emulate_device`](#emulate_device)
@@ -33,11 +36,12 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
   - [`list_websocket_connections`](#list_websocket_connections)
   - [`save_network_request`](#save_network_request)
   - [`set_blocked_urls`](#set_blocked_urls)
-- **[Debugging](#debugging)** (4 tools)
+- **[Debugging](#debugging)** (5 tools)
   - [`evaluate_script`](#evaluate_script)
   - [`list_frames`](#list_frames)
   - [`select_frame`](#select_frame)
   - [`take_screenshot`](#take_screenshot)
+  - [`take_snapshot`](#take_snapshot)
 - **[JS Reverse Engineering](#js-reverse-engineering)** (18 tools)
   - [`add_init_script`](#add_init_script)
   - [`break_on_dom`](#break_on_dom)
@@ -62,37 +66,55 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ### `click_element`
 
-**Description:** Dispatches one real CDP mouse click on a single visible element in the selected frame. Fails with CONFLICT if selector matches multiple elements and index is omitted, or PRECONDITION_FAILED if the matched element is not visible.
+**Description:** Dispatches one real CDP mouse click on a single visible element in the selected frame (by CSS selector or [`take_snapshot`](#take_snapshot) ref). Fails with CONFLICT if target matches multiple elements and index is omitted, or PRECONDITION_FAILED if the matched element is not visible.
 
 **Result fields** · `readOnlyHint=false`
 
-`action`, `selector`, `index`, `matchedCount`, `element`
+`action`, `selector`?, `ref`?, `index`, `matchedCount`, `element`, `dialog`?
 
 **Parameters:**
 
 - **button** (enum: "left", "middle", "right") _(optional)_: Mouse button (default: "left").
-- **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element.
+- **index** (integer) _(optional)_: Zero-based match index. Required when selector or ref matches more than one element.
 - **modifiers** (array of "Alt", "Control", "ControlOrMeta", "Meta", "Shift") _(optional)_: Optional keyboard modifiers held during the click.
-- **selector** (string) **(required)**: CSS selector evaluated in the selected frame.
+- **ref** (string) _(optional)_: Element ref from [`take_snapshot`](#take_snapshot) (for example, "e12"). Provide either selector or ref.
+- **selector** (string) _(optional)_: CSS selector evaluated in the selected frame. Provide either selector or ref.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 
 ---
 
 ### `fill_element`
 
-**Description:** Focuses one visible editable element in the selected frame and inputs text via real CDP events (isTrusted=true). Replaces existing value by default (clear=true); clear=false appends keystrokes without clearing and requires a non-empty value. A focus change or value mismatch can return CONFLICT after partial input. Fails with CONFLICT on multiple matches unless index is set, or PRECONDITION_FAILED if not visible or not editable.
+**Description:** Focuses one visible editable element in the selected frame (by CSS selector or [`take_snapshot`](#take_snapshot) ref) and inputs text via real CDP events (isTrusted=true). Replaces existing value by default (clear=true); clear=false appends keystrokes without clearing and requires a non-empty value. A focus change or value mismatch can return CONFLICT after partial input. Fails with CONFLICT on multiple matches unless index is set, or PRECONDITION_FAILED if not visible or not editable.
 
 **Result fields** · `readOnlyHint=false`
 
-`action`, `selector`, `index`, `matchedCount`, `charLength`, `cleared`, `element`
+`action`, `selector`?, `ref`?, `index`, `matchedCount`, `charLength`, `cleared`, `element`, `dialog`?
 
 **Parameters:**
 
 - **clear** (boolean) _(optional)_: Replace existing value when true (default); append keystrokes when false.
-- **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element.
-- **selector** (string) **(required)**: CSS selector evaluated in the selected frame.
+- **index** (integer) _(optional)_: Zero-based match index. Required when selector or ref matches more than one element.
+- **ref** (string) _(optional)_: Element ref from [`take_snapshot`](#take_snapshot) (for example, "e12"). Provide either selector or ref.
+- **selector** (string) _(optional)_: CSS selector evaluated in the selected frame. Provide either selector or ref.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 - **value** (string) **(required)**: Text to input. Empty string is valid only when clear=true (clears the field).
+
+---
+
+### `handle_dialog`
+
+**Description:** Manages native JavaScript dialogs (alert, confirm, prompt, beforeunload) on the selected page. Pages default to "auto-dismiss" so dialogs never hang automation. Call action="intercept" before triggering a dialog that needs accept/promptText; then inspect, accept, or dismiss it (mode resets to auto-dismiss unless keepIntercepting=true). Call action="auto_dismiss" to restore default mode and dismiss any pending dialog.
+
+**Result fields** · `readOnlyHint=false`
+
+`mode`, `hasDialog`, `action`, `type`?, `message`?, `defaultValue`?, `lastDialog`?
+
+**Parameters:**
+
+- **action** (enum: "inspect", "accept", "dismiss", "intercept", "auto_dismiss") **(required)**: "inspect" reports mode, pending dialog, and lastDialog; "intercept" holds upcoming dialogs on this page; "auto_dismiss" restores auto-dismiss and closes any pending dialog; "accept"/"dismiss" responds to the pending dialog.
+- **keepIntercepting** (boolean) _(optional)_: When true with action="accept" or "dismiss", keep intercept mode active for subsequent dialogs instead of resetting to auto-dismiss.
+- **promptText** (string) _(optional)_: Optional text entered when accepting a prompt() dialog. Ignored for other actions or dialog types.
 
 ---
 
@@ -146,18 +168,38 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ### `press_key`
 
-**Description:** Dispatches one real CDP keyboard press (isTrusted=true), such as Enter, Escape, Tab, or Control+A. When selector is provided, verifies and focuses that single visible element in the selected frame first; when omitted, dispatches to the currently focused element on the selected page. index is invalid without selector.
+**Description:** Dispatches one real CDP keyboard press (isTrusted=true), such as Enter, Escape, Tab, or Control+A. When selector or ref is provided, verifies and focuses that single visible element in the selected frame first; when omitted, dispatches to the currently focused element on the selected page. index is invalid without selector or ref.
 
 **Result fields** · `readOnlyHint=false`
 
-`action`, `key`, `selector`?, `index`?, `matchedCount`?, `element`?
+`action`, `key`, `selector`?, `ref`?, `index`?, `matchedCount`?, `element`?, `dialog`?
 
 **Parameters:**
 
-- **index** (integer) _(optional)_: Zero-based match index for selector. Invalid unless selector is provided.
+- **index** (integer) _(optional)_: Zero-based match index. Required when selector or ref matches more than one element.
 - **key** (string) **(required)**: Key or shortcut chord (e.g. "Enter", "Escape", "Tab", "Backspace", "ArrowDown", "Control+A").
-- **selector** (string) _(optional)_: Optional CSS selector in the selected frame to verify and focus before pressing key.
+- **ref** (string) _(optional)_: Element ref from [`take_snapshot`](#take_snapshot) (for example, "e12"). Provide either selector or ref.
+- **selector** (string) _(optional)_: CSS selector evaluated in the selected frame. Provide either selector or ref.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+
+---
+
+### `select_option`
+
+**Description:** Selects one or more options in a verified visible &lt;select&gt; element in the selected frame using a CSS selector or [`take_snapshot`](#take_snapshot) ref. By default matches option value or label; use matchBy to disambiguate value, label, or 0-based option index.
+
+**Result fields** · `readOnlyHint=false`
+
+`action`, `selector`?, `ref`?, `index`, `matchedCount`, `selectedValues`, `element`, `dialog`?
+
+**Parameters:**
+
+- **index** (integer) _(optional)_: Zero-based match index. Required when selector or ref matches more than one element.
+- **matchBy** (enum: "auto", "value", "label", "index") _(optional)_: How to match values against &lt;option&gt; elements: "auto" (value or label, default), "value", "label", or "index".
+- **ref** (string) _(optional)_: Element ref from [`take_snapshot`](#take_snapshot) (for example, "e12"). Provide either selector or ref.
+- **selector** (string) _(optional)_: CSS selector evaluated in the selected frame. Provide either selector or ref.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+- **values** (unknown) **(required)**: Option value(s), label(s), or 0-based option index strings to select.
 
 ---
 
@@ -172,6 +214,25 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 **Parameters:**
 
 - **pageIdx** (integer) **(required)**: Zero-based page index from [`list_pages`](#list_pages). Indices may shift when pages open or close.
+
+---
+
+### `wait_for`
+
+**Description:** Waits for a condition in the selected page or frame: a CSS selector state (visible, hidden, attached, detached), visible text in any frame, URL substring match, or document load state (domcontentloaded, load, networkidle). Fails with PRECONDITION_FAILED if execution is paused at a breakpoint or an intercepted dialog is open.
+
+**Result fields** · `readOnlyHint=true`
+
+`url`?, `elapsedMs`?
+
+**Parameters:**
+
+- **loadState** (enum: "domcontentloaded", "load", "networkidle") _(optional)_: Page load state to wait for.
+- **selector** (string) _(optional)_: CSS selector in the selected frame to wait for according to state.
+- **state** (enum: "visible", "hidden", "attached", "detached") _(optional)_: Target state when selector is provided. Defaults to visible.
+- **text** (string) _(optional)_: Visible text substring to wait for in any frame of the page.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+- **urlIncludes** (string) _(optional)_: Substring that the selected page URL must contain.
 
 ---
 
@@ -365,6 +426,7 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 - **localFilePath** (string) _(optional)_: Absolute path to one host file passed as {localFile} (<=10 MiB running, <=512 KiB paused). Rejects relative paths, ~, file://, globs, and directories; subject to --allowedRoots.
 - **mainWorld** (boolean) _(optional)_: Running mode only: false (default) uses isolated world; true uses page main world. Invalid while paused.
 - **outputFile** (string) _(optional)_: Local path to write exact JSON text or raw binary bytes instead of bounded inline output. Subject to --allowedRoots.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 
 ---
 
@@ -412,6 +474,24 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 - **format** (enum: "png", "jpeg") _(optional)_: Image format (default: "png").
 - **fullPage** (boolean) _(optional)_: Capture the entire scrollable document when true; defaults to visible viewport.
 - **quality** (number) _(optional)_: JPEG compression quality (0-100). Only valid when format="jpeg".
+
+---
+
+### `take_snapshot`
+
+**Description:** Captures a read-only accessibility (ARIA) tree snapshot of the selected frame or a CSS-scoped container, returning element roles, accessible names, states, and [ref=eN] identifiers accepted by [`click_element`](#click_element), [`fill_element`](#fill_element), [`press_key`](#press_key), and [`select_option`](#select_option). Narrow complex pages with selector (e.g. "main" or "form") or depth to avoid truncation.
+
+**Result fields** · `readOnlyHint=true`
+
+`url`?, `selector`?, `matchedCount`?, `index`?, `charLength`?, `truncated`?, `snapshot`?
+
+**Parameters:**
+
+- **boxes** (boolean) _(optional)_: Include viewport bounding boxes [box=x,y,width,height] for elements. Defaults to false.
+- **depth** (integer) _(optional)_: Optional maximum tree depth to capture. Omit for full depth.
+- **index** (integer) _(optional)_: Zero-based match index when selector matches multiple elements. Defaults to 0.
+- **maxChars** (integer) _(optional)_: Maximum inline snapshot characters (default: 12000). Narrow with selector or depth when output is truncated.
+- **selector** (string) _(optional)_: Optional CSS selector in the selected frame to scope the snapshot to a specific container (for example, "main", "form", or "#content").
 
 ---
 
@@ -728,3 +808,8 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 - **`--cloak`**
   Use CloakBrowser stealth-patched Chromium instead of system Chrome. Adds source-level fingerprint patches (canvas/WebGL/audio/GPU). Binary auto-downloads (~200MB) on first use. Identity is persisted per profile in <profile>/.cloak-seed.
   - **Type:** boolean
+
+- **`--pinBottom`**
+  On Windows, keep browser windows launched by this MCP process pinned to the bottom Z-order, shield them from Win+D minimization, and bounce unexpected focus steals back while automation runs (uses AutoHotkey v2; pass --no-pinBottom to disable).
+  - **Type:** boolean
+  - **Default:** `true`

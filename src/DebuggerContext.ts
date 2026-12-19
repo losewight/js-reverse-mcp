@@ -8,8 +8,12 @@ import type {Protocol} from 'devtools-protocol';
 
 import {addCdpEventListener, removeCdpEventListener} from './CdpEvents.js';
 import type {CDPSession} from './third_party/index.js';
+import {raceWithSignalAndTimeout} from './ToolCallRunner.js';
 import {ToolError} from './ToolError.js';
 import {createPositiveIdGenerator} from './utils/idGenerator.js';
+
+const DEBUGGER_ENABLE_TIMEOUT_MS = 15_000;
+const DEBUGGER_CLEANUP_TIMEOUT_MS = 2_000;
 
 export interface ScriptInfo {
   scriptId: string;
@@ -178,7 +182,10 @@ export class DebuggerContext {
   /**
    * Enable the debugger and start tracking scripts.
    */
-  async enable(client: CDPSession): Promise<void> {
+  async enable(
+    client: CDPSession,
+    options: {signal?: AbortSignal; timeoutMs?: number} = {},
+  ): Promise<void> {
     if (this.#enabled && this.#client === client) {
       return;
     }
@@ -203,13 +210,31 @@ export class DebuggerContext {
     try {
       // Enable after listeners are attached because Chrome emits the existing
       // scripts as part of Debugger.enable.
-      await client.send('Page.enable');
-      await client.send('Debugger.enable');
+      const handshakeTimeoutMs =
+        options.timeoutMs ?? DEBUGGER_ENABLE_TIMEOUT_MS;
+      await raceWithSignalAndTimeout(client.send('Page.enable'), {
+        signal: options.signal,
+        timeoutMs: handshakeTimeoutMs,
+        timeoutMessage: 'Timed out waiting for CDP Page.enable',
+      });
+      await raceWithSignalAndTimeout(client.send('Debugger.enable'), {
+        signal: options.signal,
+        timeoutMs: handshakeTimeoutMs,
+        timeoutMessage: 'Timed out waiting for CDP Debugger.enable',
+      });
       this.#enabled = true;
 
       // Set async call stack depth for better stack traces.
       try {
-        await client.send('Debugger.setAsyncCallStackDepth', {maxDepth: 32});
+        await raceWithSignalAndTimeout(
+          client.send('Debugger.setAsyncCallStackDepth', {maxDepth: 32}),
+          {
+            signal: options.signal,
+            timeoutMs: DEBUGGER_CLEANUP_TIMEOUT_MS,
+            timeoutMessage:
+              'Timed out waiting for CDP Debugger.setAsyncCallStackDepth',
+          },
+        );
       } catch {
         // Ignore errors - some older versions may not support this.
       }
@@ -235,7 +260,10 @@ export class DebuggerContext {
       removeCdpEventListener(client, 'Debugger.paused', this.#onPaused);
       removeCdpEventListener(client, 'Debugger.resumed', this.#onResumed);
       try {
-        await client.send('Debugger.disable');
+        await raceWithSignalAndTimeout(client.send('Debugger.disable'), {
+          timeoutMs: DEBUGGER_CLEANUP_TIMEOUT_MS,
+          timeoutMessage: 'Timed out waiting for CDP Debugger.disable',
+        });
       } catch {
         // Best-effort rollback for a partially enabled CDP domain.
       }
@@ -279,20 +307,37 @@ export class DebuggerContext {
 
       // DOMDebugger state survives Debugger.disable on cached sessions.
       // Keep the definitions for restore, but remove the old registrations.
-      await Promise.allSettled([
-        ...Array.from(this.#xhrBreakpoints, url =>
-          client.send('DOMDebugger.removeXHRBreakpoint', {url}),
-        ),
-        ...Array.from(this.#eventBreakpoints.values(), event =>
-          client.send('DOMDebugger.removeEventListenerBreakpoint', event),
-        ),
-      ]);
+      try {
+        await raceWithSignalAndTimeout(
+          Promise.allSettled([
+            ...Array.from(this.#xhrBreakpoints, url =>
+              client.send('DOMDebugger.removeXHRBreakpoint', {url}),
+            ),
+            ...Array.from(this.#eventBreakpoints.values(), event =>
+              client.send('DOMDebugger.removeEventListenerBreakpoint', event),
+            ),
+          ]),
+          {
+            timeoutMs: DEBUGGER_CLEANUP_TIMEOUT_MS,
+            timeoutMessage:
+              'Timed out removing DOMDebugger breakpoints during disable',
+          },
+        );
+      } catch {
+        // Ignore errors during cleanup.
+      }
       for (const id of [...this.#domBreakpoints.keys()]) {
         // Node resolution may fail if the old document has already detached.
-        await this.removeDOMBreakpoint(id).catch(() => undefined);
+        await raceWithSignalAndTimeout(this.removeDOMBreakpoint(id), {
+          timeoutMs: DEBUGGER_CLEANUP_TIMEOUT_MS,
+          timeoutMessage: 'Timed out removing DOM breakpoint during disable',
+        }).catch(() => undefined);
       }
       try {
-        await client.send('Debugger.disable');
+        await raceWithSignalAndTimeout(client.send('Debugger.disable'), {
+          timeoutMs: DEBUGGER_CLEANUP_TIMEOUT_MS,
+          timeoutMessage: 'Timed out waiting for CDP Debugger.disable',
+        });
       } catch {
         // Ignore errors during cleanup.
       }

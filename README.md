@@ -147,22 +147,26 @@ npm run build
 
 **何时开 `--cloak`**：只在以上还不够、被站点指纹拦截时才用。详见 [docs/cloak.md](docs/cloak.md)。
 
-## 工具列表（39 个）
+## 工具列表（43 个）
 
 ### 页面与导航
 
-| 工具              | 描述                                                    |
-| ----------------- | ------------------------------------------------------- |
-| `list_pages`      | 列出打开的页面及其快照索引（只读）                      |
-| `select_page`     | 按快照索引选择标签页并回到主帧。同页主帧重选保留暂停态  |
-| `new_page`        | 打开 URL 或复用 `about:blank`，返回包含所选标签页的分页 |
-| `navigate_page`   | 导航、前进、后退或刷新，遇断点可提前返回 `paused: true` |
-| `list_frames`     | 列出当前页面所有 frame/iframe 及其索引（只读）          |
-| `select_frame`    | 按索引选择当前页面中的执行 frame                        |
-| `click_element`   | 严格匹配并派发真实 CDP 点击到单个可见元素               |
-| `fill_element`    | 严格匹配并向单个可见可编辑元素派发真实 CDP 输入         |
-| `press_key`       | 向当前焦点或单个可见元素派发真实 CDP 按键               |
-| `take_screenshot` | 截取视口或整页截图（内联返回或落盘）                    |
+| 工具              | 描述                                                                               |
+| ----------------- | ---------------------------------------------------------------------------------- |
+| `list_pages`      | 列出打开的页面及其快照索引（只读）                                                 |
+| `select_page`     | 按快照索引选择标签页并回到主帧。同页主帧重选保留暂停态                             |
+| `new_page`        | 打开 URL 或复用 `about:blank`，返回包含所选标签页的分页                            |
+| `navigate_page`   | 导航、前进、后退或刷新，遇断点可提前返回 `paused: true`                            |
+| `list_frames`     | 列出当前页面所有 frame/iframe 及其索引（只读）                                     |
+| `select_frame`    | 按索引选择当前页面中的执行 frame                                                   |
+| `click_element`   | 严格匹配并派发真实 CDP 点击到单个可见元素（支持 `selector` / `ref`）               |
+| `fill_element`    | 严格匹配并向单个可见可编辑元素派发真实 CDP 输入（支持 `selector` / `ref`）         |
+| `select_option`   | 在单个可见 `<select>` 元素中选择一个或多个选项（支持 `selector` / `ref`）          |
+| `press_key`       | 向当前焦点或单个可见元素派发真实 CDP 按键（支持 `selector` / `ref`）               |
+| `handle_dialog`   | 管理原生弹窗（默认自动 `dismiss`，支持按需 `intercept` / `accept` / `promptText`） |
+| `take_snapshot`   | 捕获 ARIA 无障碍树快照并返回 `[ref=eN]` 元素引用                                   |
+| `wait_for`        | 等待 CSS 元素状态、可见文本、URL 子串或加载状态                                    |
+| `take_screenshot` | 截取视口或整页截图（内联返回或落盘）                                               |
 
 ### 脚本分析
 

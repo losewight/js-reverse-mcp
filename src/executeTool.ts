@@ -16,6 +16,7 @@ import type {NormalizeToolErrorOptions} from './ToolError.js';
 import type {Context, ToolDefinition} from './tools/ToolDefinition.js';
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 35_000;
+export const MAX_TOOL_TIMEOUT_MS = 300_000;
 
 export const PAGE_RECOVERY_TOOLS = new Set([
   'list_pages',
@@ -55,6 +56,8 @@ export interface ExecuteToolOptions {
   mutex: Mutex;
   getContext: () => Promise<Context>;
   defaultTimeoutMs?: number;
+  drainTimeoutMs?: number;
+  onDrainTimeout?: () => void;
   signal?: AbortSignal;
   log?: (message: string) => void;
   assertUrlAllowed?: (url: string) => void;
@@ -106,7 +109,18 @@ export async function executeTool(
     const context = await options.getContext();
     log?.(`${tool.name} context: resolved`);
 
-    const timeoutMs = tool.timeoutMs ?? defaultTimeoutMs;
+    const baseTimeoutMs = tool.timeoutMs ?? defaultTimeoutMs;
+    const requestedTimeoutMs =
+      typeof params.timeout === 'number' && params.timeout > 0
+        ? params.timeout
+        : undefined;
+    const timeoutMs =
+      requestedTimeoutMs !== undefined
+        ? Math.min(
+            MAX_TOOL_TIMEOUT_MS,
+            Math.max(baseTimeoutMs, requestedTimeoutMs + 5_000),
+          )
+        : baseTimeoutMs;
     return await runAbortableOperation(
       async signal => {
         signal.throwIfAborted();
@@ -114,7 +128,7 @@ export async function executeTool(
         if (!PAGE_RECOVERY_TOOLS.has(tool.name)) {
           assertUrlAllowed(context.getSelectedPage().url());
         }
-        await context.ensureCapabilities(tool.capabilities ?? []);
+        await context.ensureCapabilities(tool.capabilities ?? [], signal);
         signal.throwIfAborted();
 
         const response = new McpResponse();
@@ -153,6 +167,8 @@ export async function executeTool(
         timeoutMs,
         timeoutMessage: `Tool "${tool.name}" timed out after ${timeoutMs}ms`,
         signal: options.signal,
+        drainTimeoutMs: options.drainTimeoutMs,
+        onDrainTimeout: options.onDrainTimeout,
       },
     );
   } catch (err) {

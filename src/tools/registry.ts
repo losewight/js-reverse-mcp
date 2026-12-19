@@ -26,7 +26,13 @@ import {
   listInitScripts,
   removeInitScript,
 } from './initScripts.js';
-import {clickElement, fillElement, pressKey} from './interaction.js';
+import {
+  clickElement,
+  fillElement,
+  handleDialog,
+  pressKey,
+  selectOption,
+} from './interaction.js';
 import {
   clearNetworkRequests,
   getNetworkRequest,
@@ -38,6 +44,7 @@ import {listPages, navigatePage, newPage, selectPage} from './pages.js';
 import {screenshot} from './screenshot.js';
 import {evaluateScript} from './script.js';
 import {clearSiteData, listCookies} from './siteData.js';
+import {takeSnapshot} from './snapshot.js';
 import {
   getScriptSource,
   listScripts,
@@ -45,6 +52,7 @@ import {
   searchInSources,
 } from './sources.js';
 import type {ToolDefinition} from './ToolDefinition.js';
+import {waitFor} from './wait.js';
 import {getWebSocketMessages, listWebSocketConnections} from './websocket.js';
 
 export function createToolRegistry(
@@ -75,7 +83,11 @@ export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   selectFrame,
   clickElement,
   fillElement,
+  selectOption,
   pressKey,
+  handleDialog,
+  takeSnapshot,
+  waitFor,
   screenshot,
   // Browser state
   listCookies,

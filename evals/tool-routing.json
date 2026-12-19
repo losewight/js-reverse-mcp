@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "expectedToolCount": 39,
+  "expectedToolCount": 43,
   "cases": [
     {
       "id": "list-script-urls",
@@ -330,6 +330,34 @@
         "selector": "#token-field",
         "type": "attribute-modified"
       }
+    },
+    {
+      "id": "take-aria-snapshot",
+      "category": "automation",
+      "prompt": "Take an ARIA accessibility snapshot scoped to the form element to inspect its controls and refs.",
+      "expectedTool": "take_snapshot",
+      "expectedArgs": {"selector": "form"}
+    },
+    {
+      "id": "select-dropdown-option",
+      "category": "automation",
+      "prompt": "Select the option with value 'us' in the <select> element referenced by e9.",
+      "expectedTool": "select_option",
+      "expectedArgs": {"ref": "e9", "values": "us"}
+    },
+    {
+      "id": "wait-for-url-change",
+      "category": "automation",
+      "prompt": "Wait until the current page URL includes /dashboard.",
+      "expectedTool": "wait_for",
+      "expectedArgs": {"urlIncludes": "/dashboard"}
+    },
+    {
+      "id": "intercept-native-dialog",
+      "category": "automation",
+      "prompt": "Enable dialog intercept mode on the selected page before clicking a button that triggers a confirm prompt.",
+      "expectedTool": "handle_dialog",
+      "expectedArgs": {"action": "intercept"}
     }
   ]
 }

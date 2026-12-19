@@ -54,6 +54,12 @@ export const cliOptions = {
     // `--browserUrl`. Leaving it undefined keeps the conflict check honest.
     conflicts: ['browserUrl'],
   },
+  pinBottom: {
+    type: 'boolean',
+    description:
+      'On Windows, keep browser windows launched by this MCP process pinned to the bottom Z-order, shield them from Win+D minimization, and bounce unexpected focus steals back while automation runs (uses AutoHotkey v2; pass --no-pinBottom to disable).',
+    default: true,
+  },
 } satisfies Record<string, YargsOptions>;
 
 export function parseArguments(version: string, argv = process.argv) {

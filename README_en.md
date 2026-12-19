@@ -147,7 +147,7 @@ Other navigation-level safeguards (both modes):
 
 When to enable `--cloak`: only for sites that block you on fingerprint despite all of the above. See [docs/cloak.en.md](docs/cloak.en.md) for the full guide and tradeoffs.
 
-## Tools (39)
+## Tools (43)
 
 ### Page & Navigation
 
@@ -159,9 +159,13 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 | `navigate_page`   | Navigate, traverse history or reload. A breakpoint can return `paused: true` before loading completes |
 | `list_frames`     | List frames (main frame and iframes) with snapshot indices (read-only)                                |
 | `select_frame`    | Select a frame by index within the selected page                                                      |
-| `click_element`   | Strictly resolve and dispatch a real CDP click on one visible element                                 |
-| `fill_element`    | Strictly resolve and dispatch real CDP text input on one editable element                             |
-| `press_key`       | Dispatch a real CDP key press on the active or one verified visible element                           |
+| `click_element`   | Strictly resolve and dispatch a real CDP click on one visible element (`selector` or `ref`)           |
+| `fill_element`    | Strictly resolve and dispatch real CDP text input on one editable element (`selector` or `ref`)       |
+| `select_option`   | Select one or more options in one verified visible `<select>` element (`selector` or `ref`)           |
+| `press_key`       | Dispatch a real CDP key press on the active or one verified visible element (`selector` or `ref`)     |
+| `handle_dialog`   | Manage native dialogs (auto-dismiss by default; opt-in `intercept` / `accept` / `promptText`)         |
+| `take_snapshot`   | Capture an ARIA accessibility tree snapshot returning `[ref=eN]` handles                              |
+| `wait_for`        | Wait for a CSS selector state, visible text, URL substring, or load state                             |
 | `take_screenshot` | Capture a viewport or full-page screenshot (inline attachment or file)                                |
 
 ### Script Analysis

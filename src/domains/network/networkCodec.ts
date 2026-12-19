@@ -783,7 +783,7 @@ function getFormattedTextBody(
     );
   }
 
-  if (isHtmlContentType(normalizedContentType)) {
+  if (isHtmlContentType(normalizedContentType) && !looksLikeJson(text)) {
     const compacted = compactMarkupForPreview(text);
     return formatPreviewWithNote(
       `HTML body compacted for inline preview; export ${exactPart} for exact bytes.`,
@@ -877,6 +877,11 @@ function getMultipartBodySummary(
     `Parts: ${parts.length || 'unknown'}`,
     ...(partSummaries.length ? [`Preview: ${partSummaries.join(', ')}`] : []),
   ].join('\n');
+}
+
+function looksLikeJson(text: string): boolean {
+  const trimmed = text.trimStart();
+  return trimmed.startsWith('{') || trimmed.startsWith('[');
 }
 
 function isHtmlContentType(contentType: string): boolean {

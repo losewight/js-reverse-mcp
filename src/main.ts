@@ -16,7 +16,7 @@ import {
 } from './browser.js';
 import type {BrowserResult} from './browser.js';
 import {parseArguments} from './cli.js';
-import {executeTool} from './executeTool.js';
+import {executeTool, MAX_TOOL_TIMEOUT_MS} from './executeTool.js';
 import {configureAllowedRoots, getAllowedRoots} from './LocalFileAccess.js';
 import {logger, saveLogsToFile, warnAboutUnsafeDebugLogging} from './logger.js';
 import {McpContext} from './McpContext.js';
@@ -27,6 +27,7 @@ import {
   type CallToolResult,
   SetLevelRequestSchema,
 } from './third_party/index.js';
+import {raceWithSignalAndTimeout} from './ToolCallRunner.js';
 import {ALL_TOOLS} from './tools/registry.js';
 import {
   createStrictInputSchema,
@@ -51,6 +52,7 @@ const SERVER_INSTRUCTIONS = `Hard boundaries and state lifetimes:
 - Non-retroactive capture: HTTP, initiator, and WebSocket capture starts lazily and cannot recover earlier events; HTTP requests are retained in a 5000-entry FIFO queue, and reqids/wsids are session-unique and never reused across pages or clears.
 - Ephemeral IDs: scriptIds expire on navigation or debugger target change; callFrameIds and frameIndex expire on step or resume; pageIdx and frameIdx snapshot indices shift when pages or frames change.
 - Coordinates and limits: line numbers are 1-based and column numbers are 0-based; inline network/source/eval outputs are size-bounded and may be truncated or redacted.
+- Automation and dialogs: use take_snapshot for ARIA tree discovery and [ref=eN] handles accepted by click_element, fill_element, press_key, and select_option; use wait_for for UI/URL/load transitions. Native browser dialogs auto-dismiss by default to avoid hangs; call handle_dialog(action="intercept") before triggering a confirm/prompt that needs accept/promptText, then accept or dismiss it.
 - Visibility and filesystem: document.cookie cannot read HttpOnly cookies; file writes enforce --allowedRoots and reject existing destinations unless confirmOverwrite=true.`;
 
 export const args = parseArguments(VERSION);
@@ -84,7 +86,7 @@ let context: McpContext | undefined;
 // anti-bot systems check for Object.defineProperty tampering. Source-level
 // fingerprint patches (canvas/WebGL/GPU) are opt-in via --cloak.
 
-async function getContext(): Promise<McpContext> {
+async function getContext(signal?: AbortSignal): Promise<McpContext> {
   let result: BrowserResult;
   if (args.browserUrl) {
     result = await ensureBrowserConnected({
@@ -95,12 +97,20 @@ async function getContext(): Promise<McpContext> {
       isolated: args.isolated,
       logFile,
       cloak: args.cloak,
+      pinBottom: args.pinBottom,
     });
   }
 
   if (!context || context.browserContext !== result.context) {
     context?.dispose();
-    context = await McpContext.from(result.context, logger);
+    context = await raceWithSignalAndTimeout(
+      McpContext.from(result.context, logger),
+      {
+        signal,
+        timeoutMs: args.cloak ? MAX_TOOL_TIMEOUT_MS : CONTEXT_INIT_TIMEOUT_MS,
+        timeoutMessage: 'Timed out initializing browser context',
+      },
+    );
   }
   return context;
 }
@@ -121,6 +131,8 @@ Some tools can read from and write to the local filesystem. ${
 };
 
 const toolMutex = new Mutex();
+const CONTEXT_INIT_TIMEOUT_MS = 15_000;
+const DRAIN_TIMEOUT_MS = 2_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 
 function getErrorText(error: unknown): string {
@@ -141,7 +153,28 @@ function registerTool(tool: ToolDefinition): void {
     (params, extra): Promise<CallToolResult> => {
       return executeTool(tool, params as Record<string, unknown>, {
         mutex: toolMutex,
-        getContext,
+        getContext: () => getContext(extra.signal),
+        drainTimeoutMs: DRAIN_TIMEOUT_MS,
+        onDrainTimeout: () => {
+          logger(
+            `${tool.name} did not drain within ${DRAIN_TIMEOUT_MS}ms; resetting MCP context`,
+          );
+          const staleContext = context;
+          context = undefined;
+          if (staleContext) {
+            try {
+              staleContext.sessionProvider.invalidate(
+                staleContext.getSelectedFrame(),
+              );
+              staleContext.sessionProvider.invalidate(
+                staleContext.getSelectedPage(),
+              );
+            } catch {
+              // Ignore if no page/frame was selected.
+            }
+            staleContext.dispose();
+          }
+        },
         signal: extra.signal,
         log: message => logger(message),
       });

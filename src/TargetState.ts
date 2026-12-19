@@ -13,11 +13,13 @@ import type {
   Frame,
   Page,
 } from './third_party/index.js';
+import {raceWithSignalAndTimeout} from './ToolCallRunner.js';
 import {ToolError} from './ToolError.js';
 import {CLOSE_PAGE_ERROR} from './tools/ToolDefinition.js';
 
 const DEFAULT_TIMEOUT = 5_000;
 const NAVIGATION_TIMEOUT = 10_000;
+const CDP_HANDSHAKE_TIMEOUT_MS = 15_000;
 
 interface TargetStateOptions {
   browserContext: BrowserContext;
@@ -334,7 +336,34 @@ export class TargetState {
   async #resolveTargetSessionWithKind(
     page: Page,
     frame?: Frame,
+    signal?: AbortSignal,
   ): Promise<{session: CDPSession; isOwnFrameSession: boolean}> {
+    const getSessionBounded = async (target: Page | Frame) => {
+      try {
+        if (target === frame) {
+          return await raceWithSignalAndTimeout(
+            this.#sessionProvider.getSession(frame),
+            {
+              signal,
+              timeoutMs: CDP_HANDSHAKE_TIMEOUT_MS,
+              timeoutMessage: 'Timed out creating CDP session for frame',
+            },
+          );
+        }
+        return await raceWithSignalAndTimeout(
+          this.#sessionProvider.getSession(page),
+          {
+            signal,
+            timeoutMs: CDP_HANDSHAKE_TIMEOUT_MS,
+            timeoutMessage: 'Timed out creating CDP session for page',
+          },
+        );
+      } catch (error) {
+        this.#sessionProvider.invalidate(target);
+        throw error;
+      }
+    };
+
     if (frame && frame !== page.mainFrame()) {
       if (isFrameDetached(frame)) {
         throw new ToolError(
@@ -344,7 +373,7 @@ export class TargetState {
         );
       }
       try {
-        const session = await this.#sessionProvider.getSession(frame);
+        const session = await getSessionBounded(frame);
         return {session, isOwnFrameSession: true};
       } catch (frameError) {
         this.#sessionProvider.invalidate(frame);
@@ -353,11 +382,11 @@ export class TargetState {
         }
         // Same-origin iframes share the page's renderer process and CDP
         // session; only OOPIFs have an independent CDP target.
-        const session = await this.#sessionProvider.getSession(page);
+        const session = await getSessionBounded(page);
         return {session, isOwnFrameSession: false};
       }
     }
-    const session = await this.#sessionProvider.getSession(page);
+    const session = await getSessionBounded(page);
     return {session, isOwnFrameSession: false};
   }
 
@@ -382,10 +411,14 @@ export class TargetState {
   async #attachDebuggerToTarget(
     page: Page,
     frame: Frame | undefined,
-    options: {forceReinit?: boolean} = {},
+    options: {forceReinit?: boolean; signal?: AbortSignal} = {},
   ): Promise<void> {
     this.#checkFrameSession = false;
-    let resolved = await this.#resolveTargetSessionWithKind(page, frame);
+    let resolved = await this.#resolveTargetSessionWithKind(
+      page,
+      frame,
+      options.signal,
+    );
 
     if (
       !options.forceReinit &&
@@ -411,7 +444,10 @@ export class TargetState {
 
     try {
       try {
-        await this.#debuggerContext.enable(resolved.session);
+        await this.#debuggerContext.enable(resolved.session, {
+          signal: options.signal,
+          timeoutMs: CDP_HANDSHAKE_TIMEOUT_MS,
+        });
       } catch (enableError) {
         if (frame && !isFrameDetached(frame)) {
           // A cached OOPIF session can close when the child frame navigates to
@@ -420,10 +456,14 @@ export class TargetState {
           const fallback = await this.#resolveTargetSessionWithKind(
             page,
             frame,
+            options.signal,
           );
           if (fallback.session !== resolved.session) {
             resolved = fallback;
-            await this.#debuggerContext.enable(resolved.session);
+            await this.#debuggerContext.enable(resolved.session, {
+              signal: options.signal,
+              timeoutMs: CDP_HANDSHAKE_TIMEOUT_MS,
+            });
           } else {
             throw enableError;
           }
@@ -457,7 +497,7 @@ export class TargetState {
    * asynchronously detached by the page so debugger tools never silently fall
    * back to the main page.
    */
-  async ensureDebuggerAttached(): Promise<void> {
+  async ensureDebuggerAttached(signal?: AbortSignal): Promise<void> {
     if (!this.#selectedPage) {
       return;
     }
@@ -467,7 +507,10 @@ export class TargetState {
       selectedFrame === page.mainFrame() ? undefined : selectedFrame;
 
     if (this.#debuggerNeedsResync && !this.#debuggerContext.isPaused()) {
-      await this.#attachDebuggerToTarget(page, childFrame, {forceReinit: true});
+      await this.#attachDebuggerToTarget(page, childFrame, {
+        forceReinit: true,
+        signal,
+      });
       return;
     }
 
@@ -481,7 +524,7 @@ export class TargetState {
       return;
     }
 
-    await this.#attachDebuggerToTarget(page, childFrame);
+    await this.#attachDebuggerToTarget(page, childFrame, {signal});
   }
 
   /**

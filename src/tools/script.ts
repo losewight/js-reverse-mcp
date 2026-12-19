@@ -15,7 +15,11 @@ import {zod} from '../third_party/index.js';
 import {normalizeToolError, ToolError} from '../ToolError.js';
 
 import {ToolCategory} from './categories.js';
-import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
+import {
+  createToolOutputSchema,
+  defineTool,
+  timeoutSchema,
+} from './ToolDefinition.js';
 
 // Default script evaluation timeout in milliseconds (30 seconds)
 const DEFAULT_SCRIPT_TIMEOUT = 30000;
@@ -142,15 +146,46 @@ async function runCancellableEvaluation<T>(
   signal: AbortSignal | undefined,
   terminateExecution: () => Promise<void>,
   operation: () => Promise<T>,
+  timeoutMs?: number,
 ): Promise<T> {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Aborted');
+  }
   const terminate = () => {
-    void terminateExecution().catch(() => undefined);
+    try {
+      void terminateExecution().catch(() => undefined);
+    } catch {
+      // Ignore synchronous cleanup errors during cancellation.
+    }
   };
-  signal?.throwIfAborted();
   signal?.addEventListener('abort', terminate, {once: true});
+  if (timeoutMs === undefined || timeoutMs <= 0) {
+    try {
+      return await operation();
+    } finally {
+      signal?.removeEventListener('abort', terminate);
+    }
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      terminate();
+      reject(
+        new ToolError(
+          'TIMEOUT',
+          `Script evaluation timed out after ${timeoutMs}ms.`,
+          {retryable: true},
+        ),
+      );
+    }, timeoutMs);
+  });
   try {
-    return await operation();
+    return await Promise.race([operation(), timeoutPromise]);
   } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
     signal?.removeEventListener('abort', terminate);
   }
 }
@@ -213,8 +248,16 @@ export const evaluateScript = defineTool({
       .describe(
         'Absolute path to one host file passed as {localFile} (<=10 MiB running, <=512 KiB paused). Rejects relative paths, ~, file://, globs, and directories; subject to --allowedRoots.',
       ),
+    ...timeoutSchema,
   },
   handler: async (request, response, context) => {
+    const openDialog = context.getDialog?.();
+    if (openDialog) {
+      throw new ToolError(
+        'PRECONDITION_FAILED',
+        `A browser ${openDialog.type()} dialog is open ("${openDialog.message()}"). Handle it with handle_dialog before evaluating scripts.`,
+      );
+    }
     const {
       function: fnString,
       mainWorld,
@@ -222,6 +265,7 @@ export const evaluateScript = defineTool({
       outputFile,
       confirmOverwrite,
       localFilePath,
+      timeout,
     } = request.params;
     if (confirmOverwrite && !outputFile) {
       throw new ToolError(
@@ -515,6 +559,7 @@ export const evaluateScript = defineTool({
             false,
           );
         },
+        timeout,
       );
 
       await handleEvalResult(result as string);
@@ -526,6 +571,7 @@ export const evaluateScript = defineTool({
         request.signal,
         terminateExecution,
         () => frame.evaluate(`(${wrapResultAsync()})()`),
+        timeout,
       );
       await handleEvalResult(result as string);
     });
